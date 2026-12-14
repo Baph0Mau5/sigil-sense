@@ -1,0 +1,13 @@
+App(
+    appid="sigil",
+    name="Sigil",
+    apptype=FlipperAppType.EXTERNAL,
+    entry_point="sigil_app",
+    requires=["gui", "bt", "expansion", "notification", "storage"],
+    stack_size=4 * 1024,
+    fap_category="GPIO",
+    fap_icon="sigil_10px.png",
+    fap_version="0.10",
+    fap_author="Baph0Mau5",
+    fap_description="Control a Sigil board (sigil-sense) on the GPIO pins, e.g. the BFFB v2, and bridge it to a host over the Flipper's Bluetooth",
+)

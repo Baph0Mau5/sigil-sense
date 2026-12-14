@@ -1,0 +1,2 @@
+# Boards using the chip's native USB (303a:1001): C5 devkits, Biscuit Crumb, Waveshare C5.
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y

@@ -1,0 +1,4 @@
+# Classic ESP32 only: NimBLE's address-resolution code is always built for this chip and
+# needs the security-manager crypto, which is only compiled when the central role is on.
+# The firmware never initiates a connection, so this adds code but no transmissions.
+CONFIG_BT_NIMBLE_ROLE_CENTRAL=y

@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sigil Flasher</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="bg" aria-hidden="true"></div>
+<main>
+  <header>
+    <h1>SIGIL<span class="sep">//</span>FLASHER</h1>
+    <div class="sub">sigil-sense for ESP32 boards · <span id="fw-version">no firmware loaded</span></div>
+  </header>
+
+  <ol class="steps">
+    <li class="step" data-step="1">Connect</li>
+    <li class="step" data-step="2">Detect</li>
+    <li class="step" data-step="3">Choose</li>
+    <li class="step" data-step="4">Confirm</li>
+    <li class="step" data-step="5">Flash</li>
+    <li class="step" data-step="6">Done</li>
+  </ol>
+
+  <section class="card" id="start">
+    <p>Plug the board into this computer with a <strong>data</strong> USB cable, then connect to it.
+       The flasher works out what it is; you confirm before anything is written.</p>
+    <button id="connect" class="primary">Connect board</button>
+    <div id="unsupported" class="warn" hidden>This browser can't talk to USB serial devices. Use Chrome, Edge, Brave or Opera on a computer.</div>
+    <div id="no-firmware" class="warn" hidden>No firmware found here yet. (Running the flasher yourself? Start it with <code>flasher/run.sh</code>, which downloads the firmware first.)</div>
+  </section>
+
+  <section class="card" id="detected" hidden>
+    <h2>Detected</h2>
+    <dl class="facts">
+      <dt>Chip</dt><dd id="d-chip"></dd>
+      <dt>MAC</dt><dd id="d-mac"></dd>
+      <dt>Flash</dt><dd id="d-flash"></dd>
+      <dt>USB</dt><dd id="d-usb"></dd>
+      <dt>Running</dt><dd id="d-fw"></dd>
+    </dl>
+  </section>
+
+  <section class="card" id="choose" hidden>
+    <h2>Which board is this?</h2>
+    <p class="dim">Best guesses for this chip first. Pick the one in your hand.</p>
+    <div id="choices"></div>
+    <label class="small"><input type="checkbox" id="show-all"> Show every board for this chip</label>
+
+    <div id="confirm-box" hidden>
+      <h2>Confirm</h2>
+      <dl class="facts">
+        <dt>Board</dt><dd id="c-board"></dd>
+        <dt>Device</dt><dd id="c-chip"></dd>
+        <dt>Saved settings</dt><dd id="c-settings"></dd>
+      </dl>
+      <div id="warnings"></div>
+      <label class="check"><input type="checkbox" id="backup" checked> Back up the firmware on it now to this computer first (recommended; takes 1-4 min)</label>
+      <label class="check big"><input type="checkbox" id="confirm"> Yes, this is my <strong id="confirm-name"></strong></label>
+      <div class="row">
+        <button id="flash" class="primary" disabled>Flash it</button>
+        <button id="cancel">Cancel</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="card" id="progress" hidden>
+    <div class="bar-head"><span id="progress-label"></span><span id="progress-pct"></span></div>
+    <div class="bar"><div id="progress-bar"></div></div>
+  </section>
+
+  <section class="card" id="done" hidden>
+    <h2>Done</h2>
+    <p id="done-text"></p>
+    <button id="again">Flash another board</button>
+  </section>
+
+  <section class="card" id="error" hidden>
+    <h2 class="pink">Something went wrong</h2>
+    <p id="error-text"></p>
+    <p class="dim">Unplug the board, plug it back in, and press Connect again. If it keeps failing, hold BOOT while plugging it in. Report it with the log below.</p>
+  </section>
+
+  <details class="card" open>
+    <summary>Log</summary>
+    <div id="log"></div>
+  </details>
+
+  <footer>Sigil: passive wardriving firmware for ESP32 boards. Testing build: expect rough edges. Flashing uses
+    <a href="https://github.com/espressif/esptool-js">esptool-js</a> (Apache-2.0).</footer>
+</main>
+<script type="module" src="flasher.js"></script>
+</body>
+</html>

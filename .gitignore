@@ -1,0 +1,24 @@
+# Build output
+firmware/sigil-sense/build/
+firmware/rune-link/build/
+flasher/firmware/
+__pycache__/
+*.pyc
+
+# Secrets: never commit
+upload.txt
+**/upload.txt
+*.env
+
+# Flash images and vendor firmware (large; stock images also hold board settings)
+firmware/backups/
+firmware/vendor/
+*.bin
+
+# Personal data: SD-card copies hold drive tracks and where you park
+sd-backups/
+
+# Flipper app build output (ufbt)
+flipper/**/dist/
+flipper/**/.vscode/
+firmware/tdongle-bundle/out/

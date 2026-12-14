@@ -1,0 +1,3 @@
+# Flash size not known to be over 4 MB: the 4 MB two-slot layout, which fits any chip of 4 MB or more.
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.4mb.csv"

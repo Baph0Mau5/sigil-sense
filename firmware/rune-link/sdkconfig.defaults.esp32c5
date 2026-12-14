@@ -1,0 +1,6 @@
+# ESP32-C5: with NimBLE the controller takes its link limit from CONFIG_BT_NIMBLE_MAX_CONNECTIONS.
+# 20 links (the controller allows up to 70); more host buffers for 20 boards' notifications. Connection
+# memory is not reserved up front (tested 2026-11-28: with 20 reserved, links dropped in service discovery).
+CONFIG_BT_NIMBLE_MAX_CONNECTIONS=20
+CONFIG_BT_NIMBLE_MSYS_1_BLOCK_COUNT=64
+CONFIG_BT_NIMBLE_TRANSPORT_ACL_FROM_LL_COUNT=48

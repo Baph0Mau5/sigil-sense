@@ -1,0 +1,2 @@
+# Boards with a USB-serial bridge (CP2102/CH340) wired to UART0: Marauder Mini v3, AWOK Dual C5.
+CONFIG_ESP_CONSOLE_UART_DEFAULT=y

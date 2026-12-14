@@ -1,0 +1,10 @@
+# sigil-sense on 8 MB or more of flash: two 3 MB app slots for over-the-air updates (ota.c). The
+# running app writes a new image to the other slot, checks it, and boots it; the bootloader rolls
+# back an image that never confirms itself. nvs and phy_init are where the one-slot layout had them,
+# so settings and Bluetooth pairings survive the change (one USB flash moves a board to this layout).
+# name,     type, subtype, offset,   size
+nvs,        data, nvs,     0x9000,   0x6000
+phy_init,   data, phy,     0xf000,   0x1000
+otadata,    data, ota,     0x10000,  0x2000
+ota_0,      app,  ota_0,   0x20000,  0x300000
+ota_1,      app,  ota_1,   0x320000, 0x300000

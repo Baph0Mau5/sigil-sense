@@ -1,0 +1,6 @@
+# ESP32-S3: its BLE controller holds at most 9 connections (NimBLE allows 1-9 here), plus one
+# controller activity for the scan that finds new boards.
+CONFIG_BT_NIMBLE_MAX_CONNECTIONS=9
+CONFIG_BT_CTRL_BLE_MAX_ACT=10
+CONFIG_BT_NIMBLE_MSYS_1_BLOCK_COUNT=32
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y

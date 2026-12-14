@@ -1,0 +1,93 @@
+/* Sigil theme (same colours as the firmware's on-device UI): acid green, hot pink, black. */
+:root {
+  --volt: #c2ff00;
+  --pink: #ff246e;
+  --grey: #82868c;
+  --dim: #2c2e32;
+  --bg: #000;
+  --card: rgba(6, 7, 8, 0.82);
+  --text: #e9ecef;
+  --head: Impact, "Haettenschweiler", "Arial Narrow Bold", "Arial Black", sans-serif;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+
+/* The Baph0Mau5 head, full colour behind everything, darkened so the cards stay readable */
+.bg {
+  position: fixed; inset: 0; z-index: 0; pointer-events: none;
+  background: url("assets/background.jpg") center 30% / cover no-repeat;
+  opacity: 0.55;
+}
+.bg::after {
+  content: ""; position: absolute; inset: 0;
+  background:
+    linear-gradient(180deg, rgba(0, 0, 0, 0.35) 0%, rgba(0, 0, 0, 0.15) 30%, rgba(0, 0, 0, 0.75) 100%),
+    radial-gradient(ellipse at center, transparent 45%, rgba(0, 0, 0, 0.85) 100%);
+}
+
+main { position: relative; z-index: 1; max-width: 760px; margin: 0 auto; padding: 32px 16px 48px; }
+header { text-align: center; margin-bottom: 20px; }
+h1 { font: 400 clamp(40px, 9vw, 72px)/1 var(--head); letter-spacing: 0.04em; margin: 0; color: var(--volt);
+     text-shadow: 0 0 18px rgba(194, 255, 0, 0.35); }
+h1 .sep { color: var(--pink); margin: 0 0.12em; }
+.sub { color: var(--grey); letter-spacing: 0.08em; text-transform: uppercase; font-size: 13px; margin-top: 6px; }
+h2 { font: 400 26px/1.1 var(--head); letter-spacing: 0.05em; text-transform: uppercase; color: var(--volt); margin: 0 0 10px; }
+h2.pink, .pink { color: var(--pink); }
+p { margin: 0 0 14px; }
+.dim, .small { color: var(--grey); }
+.small { font-size: 14px; display: block; margin-top: 10px; }
+code { background: var(--dim); padding: 1px 5px; border-radius: 3px; }
+a { color: var(--volt); }
+
+.steps { display: flex; gap: 6px; list-style: none; padding: 0; margin: 0 0 18px; flex-wrap: wrap; justify-content: center; }
+.step { font: 400 15px var(--head); letter-spacing: 0.06em; text-transform: uppercase; padding: 4px 10px;
+        border: 2px solid var(--dim); color: var(--grey); background: rgba(0, 0, 0, 0.6); }
+.step.done { color: var(--volt); border-color: rgba(194, 255, 0, 0.35); }
+.step.active { color: #000; background: var(--volt); border-color: var(--volt); }
+
+.card { background: var(--card); border: 2px solid var(--dim); border-left: 6px solid var(--volt);
+        padding: 18px 20px; margin-bottom: 14px; backdrop-filter: blur(2px); }
+#error { border-left-color: var(--pink); }
+.locked { opacity: 0.55; pointer-events: none; }
+
+button { font: 400 20px var(--head); letter-spacing: 0.06em; text-transform: uppercase; cursor: pointer;
+         padding: 10px 22px; border: 2px solid var(--grey); background: transparent; color: var(--text); }
+button.primary { background: var(--volt); color: #000; border-color: var(--volt); }
+button.primary:hover:not(:disabled) { background: #d8ff4d; }
+button:disabled { opacity: 0.35; cursor: not-allowed; }
+.row { display: flex; gap: 12px; margin-top: 14px; flex-wrap: wrap; }
+
+.facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 0 0 12px; }
+.facts dt { color: var(--grey); text-transform: uppercase; font-size: 13px; letter-spacing: 0.06em; padding-top: 2px; }
+.facts dd { margin: 0; font-family: ui-monospace, "SFMono-Regular", Menlo, monospace; overflow-wrap: anywhere; }
+#c-settings { font-family: inherit; }
+
+#choices { display: grid; gap: 8px; }
+.choice { display: flex; gap: 12px; align-items: flex-start; padding: 10px 12px; border: 2px solid var(--dim); cursor: pointer; background: rgba(0, 0, 0, 0.5); }
+.choice:has(input:checked) { border-color: var(--volt); }
+.choice input { margin-top: 5px; accent-color: var(--volt); }
+.choice-title { font-weight: 700; }
+.choice-sub { color: var(--grey); font-size: 14px; }
+.choice-why { color: var(--volt); font-size: 13px; }
+.tag { display: inline-block; font: 400 12px var(--head); letter-spacing: 0.08em; text-transform: uppercase; padding: 1px 6px; margin-left: 8px; vertical-align: 2px; }
+.tag-pink { background: var(--pink); color: #000; }
+.tag-warn { border: 1px solid var(--pink); color: var(--pink); }
+
+#confirm-box { margin-top: 18px; padding-top: 14px; border-top: 2px dashed var(--dim); }
+.check { display: flex; gap: 10px; align-items: flex-start; margin: 10px 0; }
+.check input { accent-color: var(--volt); margin-top: 4px; transform: scale(1.2); }
+.check.big { font-size: 18px; }
+.warn { border-left: 4px solid var(--pink); background: rgba(255, 36, 110, 0.08); padding: 8px 12px; margin: 8px 0; }
+
+.bar-head { display: flex; justify-content: space-between; color: var(--grey); text-transform: uppercase; font-size: 13px; letter-spacing: 0.06em; }
+.bar { height: 14px; border: 2px solid var(--dim); margin-top: 6px; }
+#progress-bar { height: 100%; width: 0; background: linear-gradient(90deg, var(--volt), #e6ff8a); transition: width 0.2s; }
+
+details summary { cursor: pointer; font: 400 18px var(--head); letter-spacing: 0.06em; text-transform: uppercase; color: var(--grey); }
+#log { margin-top: 10px; max-height: 260px; overflow: auto; font: 13px/1.45 ui-monospace, Menlo, monospace; white-space: pre-wrap; }
+#log .dim { color: var(--grey); }
+#log .good { color: var(--volt); }
+#log .bad { color: var(--pink); }
+
+footer { color: var(--grey); font-size: 12px; text-align: center; margin-top: 24px; }
+@media (max-width: 520px) { button { width: 100%; } .facts { grid-template-columns: 1fr; } }

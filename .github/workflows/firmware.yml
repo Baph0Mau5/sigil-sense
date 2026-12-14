@@ -1,0 +1,50 @@
+# Builds sigil-sense for every board in boards.conf and publishes a firmware release that the
+# flasher uses. Run it from the Actions tab ("Run workflow"), or push a tag fw-*.
+name: firmware
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["fw-*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Free disk space
+        # The runner image comes nearly full; drop toolkits this build never uses (~20 GB).
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+                      /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/share/swift
+          sudo docker image prune -af >/dev/null
+          df -h /
+
+      - uses: actions/checkout@v4
+
+      - name: Test and build every board (ESP-IDF v5.5.6)
+        run: docker run --rm -v "$PWD":/w -w /w espressif/idf:v5.5.6 bash .github/ci-build.sh
+
+      - name: Package for the flasher
+        run: |
+          ver=$(head -1 firmware/sigil-sense/VERSION)          # e.g. 1.0
+          tag="fw-v$ver"
+          [ "${GITHUB_REF_TYPE}" = "tag" ] && tag="${GITHUB_REF_NAME}"
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+          echo "VER=$ver" >> "$GITHUB_ENV"
+          python3 flasher/make_release.py --out dist/firmware --version "$ver"
+          (cd dist/firmware && zip -qr ../sigil-firmware.zip .)
+          ls -l dist
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG }}
+          name: sigil-sense ${{ env.VER }}
+          target_commitish: ${{ github.sha }}
+          files: dist/sigil-firmware.zip
+          body: |
+            sigil-sense ${{ env.VER }} (commit ${{ github.sha }}) for every board in boards.conf. Flash it from https://baph0mau5.github.io/sigil-flasher/
+            (or run flasher/run.sh for this release).

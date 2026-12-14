@@ -1,0 +1,12 @@
+# Added to both apps' builds by tdongle-bundle/build.sh: the bundle's partition table on 16 MB of
+# flash, and one Bluetooth bond store big enough for both (Rune Link's boards plus the node's Runes).
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="../tdongle-bundle/partitions.csv"
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_BT_NIMBLE_MAX_BONDS=32
+CONFIG_BT_NIMBLE_MAX_CCCDS=40
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=n
+# Save a crash dump to the coredump partition on a panic (Rune Link printed nothing when it
+# crashed under Rune, 2026-11-29): read it with espcoredump.py and the app's ELF.
+CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y
+CONFIG_ESP_COREDUMP_DATA_FORMAT_ELF=y

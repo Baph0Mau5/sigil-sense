@@ -1,0 +1,45 @@
+CONFIG_BT_ENABLED=y
+CONFIG_BT_NIMBLE_ENABLED=y
+CONFIG_BT_NIMBLE_ROLE_OBSERVER=y
+CONFIG_BT_NIMBLE_ROLE_CENTRAL=n
+CONFIG_BT_NIMBLE_ROLE_PERIPHERAL=y
+CONFIG_BT_NIMBLE_ROLE_BROADCASTER=y
+CONFIG_ESP_TASK_WDT_INIT=n
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+CONFIG_COMPILER_OPTIMIZATION_SIZE=y
+# 8 MB: every board known so far has at least that (their flash backups); boards not known to
+# have it use sdkconfig.board.<board> with partitions.4mb.csv.
+CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
+# Over-the-air updates: a new image must confirm itself (ota.c, after 30 s) or the bootloader goes back.
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+CONFIG_SIGIL_GPS_BAUD=9600
+CONFIG_FATFS_LFN_HEAP=y
+# RAM budget. On the C5 code placed "in IRAM" comes out of the same memory as the heap,
+# and scanning (Wi-Fi + BLE + screen buffer) plus an HTTPS upload has to fit in it.
+# These keep rarely-critical code in flash and trim buffers the firmware does not need.
+CONFIG_ESP_WIFI_IRAM_OPT=n
+CONFIG_ESP_WIFI_EXTRA_IRAM_OPT=n
+CONFIG_ESP_WIFI_RX_IRAM_OPT=n
+CONFIG_ESP_WIFI_SLP_IRAM_OPT=n
+CONFIG_ESP_PHY_IRAM_OPT=n
+CONFIG_ESP_WIFI_SOFTAP_SUPPORT=n
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=6
+CONFIG_FREERTOS_IN_IRAM=n
+CONFIG_RINGBUF_PLACE_FUNCTIONS_INTO_FLASH=y
+CONFIG_HEAP_PLACE_FUNCTION_INTO_FLASH=y
+CONFIG_LIBC_MISC_IN_IRAM=n
+CONFIG_SPI_MASTER_ISR_IN_IRAM=n
+CONFIG_BT_NIMBLE_MAX_CONNECTIONS=1
+# TLS buffers are allocated per record instead of held for the whole connection.
+CONFIG_MBEDTLS_DYNAMIC_BUFFER=y
+# A phone or computer controls a board over Bluetooth (main/ble_ctl.c): the board advertises a
+# GATT service and accepts one bonded phone, so it needs the peripheral role, pairing
+# (LE Secure Connections) and bonds kept in NVS across power cycles.
+CONFIG_BT_NIMBLE_SECURITY_ENABLE=y
+CONFIG_BT_NIMBLE_SM_SC=y
+CONFIG_BT_NIMBLE_NVS_PERSIST=y
+
+# Bluetooth MTU stays 256: at 517 the Rune Link's links to boards dropped during service discovery
+# (supervision timeout, seen 2026-11-28 on the Marauder v8). Firmware updates send 240-byte chunks.
+CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU=256

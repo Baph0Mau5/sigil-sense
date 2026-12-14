@@ -1,0 +1,14 @@
+menu "Rune Link"
+    choice RUNE_LINK_BOARD
+        prompt "Board"
+        default RUNE_LINK_BOARD_TDONGLE_C5
+        config RUNE_LINK_BOARD_TDONGLE_C5
+            bool "LilyGO T-Dongle C5 (ESP32-C5, 0.96in ST7735, APA102)"
+        config RUNE_LINK_BOARD_TDONGLE_S3
+            bool "LilyGO T-Dongle S3 (ESP32-S3, 0.96in ST7735, APA102)"
+        config RUNE_LINK_BOARD_XIAO_C5
+            bool "Seeed XIAO ESP32-C5 (user LED)"
+        config RUNE_LINK_BOARD_XIAO_S3
+            bool "Seeed XIAO ESP32-S3 (user LED)"
+    endchoice
+endmenu

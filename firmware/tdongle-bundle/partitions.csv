@@ -1,0 +1,13 @@
+# T-Dongle bundle (16 MB): Rune Link and sigil-sense side by side; the board boots whichever
+# otadata says ("mode" command in either app switches). runelink is ota_0, so a freshly flashed
+# bundle starts as a Rune Link. nvs stays where both apps had it alone (0x9000, 24 KB), so the
+# settings and Bluetooth pairings already on a dongle carry over; the two apps share it.
+# name,     type, subtype, offset,   size
+nvs,        data, nvs,     0x9000,   0x6000
+phy_init,   data, phy,     0xf000,   0x1000
+otadata,    data, ota,     0x10000,  0x2000
+runelink,   app,  ota_0,   0x20000,  0x200000
+sigil,      app,  ota_1,   0x220000, 0x300000
+# Crash dump (ELF) after a panic, read back with espcoredump.py. In free flash after the two
+# apps, so nothing above moves (nvs and its pairings stay where they are).
+coredump,   data, coredump, 0x520000, 0x20000

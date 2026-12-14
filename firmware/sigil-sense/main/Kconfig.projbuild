@@ -1,0 +1,8 @@
+menu "sigil-sense"
+    config SIGIL_GPS_BAUD
+        int "Onboard GPS UART baud rate"
+        default 9600
+        help
+            NMEA baud of the GPS module wired to SIGIL_GPS_RX_PIN. Common values: 9600, 4800, 38400.
+            The host can also change this at runtime with {"cmd":"gpsbaud","v":<n>}.
+endmenu

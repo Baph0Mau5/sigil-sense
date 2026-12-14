@@ -1,0 +1,15 @@
+# Every C5 board Sigil supports is an ESP32-C5HR8 with 8 MB of PSRAM in the package (Mini v3,
+# AWOK, T-Dongle, Biscuit Crumb, Waveshare). Internal RAM is down to ~20 KB free while
+# scanning, so big buffers go to PSRAM: anything over 16 KB from malloc, Wi-Fi/lwIP buffers,
+# the BLE host's memory and TLS records. Small and DMA allocations stay internal.
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_USE_MALLOC=y
+CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=16384
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL=y
+CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
+# PSRAM raises the default block-ack window past what 6 static RX buffers allow; keep the 6
+# the boards ran with before.
+CONFIG_ESP_WIFI_RX_BA_WIN=6
+# The full PSRAM self-test adds ~1.8 s to every boot; the chip is in the package and tested.
+CONFIG_SPIRAM_MEMTEST=n
