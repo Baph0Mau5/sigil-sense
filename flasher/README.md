@@ -3,6 +3,9 @@ Browser flasher for sigil-sense (Web Serial + esptool-js). Run `./run.sh` (lates
 `./run.sh --local` (this computer's builds). Open `http://localhost:8742/?demo` to see the
 choose/confirm screens without a board.
 
+- `add_runelink.py`: adds Rune Link (the dongle firmware for Rune, `rune-link-firmware.zip` from every
+  Rune release) to a packaged firmware folder. `publish.sh` takes it from the latest Rune release;
+  `RUNE_LINK_ZIP=<zip> ./run.sh` adds it locally. The flasher then offers Sigil or Rune Link for those chips.
 - `make_release.py`: packages `firmware/sigil-sense/build/<board>` + `manifest.json` (used by CI and `--local`).
 - `flasher.js`: listen to the running firmware (Sigil `info`, or stock-firmware clues), read the chip
   (esptool-js), rank boards for that chip, require confirmation, optional full-flash backup, flash with

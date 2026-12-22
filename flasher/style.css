@@ -91,3 +91,10 @@ details summary { cursor: pointer; font: 400 18px var(--head); letter-spacing: 0
 
 footer { color: var(--grey); font-size: 12px; text-align: center; margin-top: 24px; }
 @media (max-width: 520px) { button { width: 100%; } .facts { grid-template-columns: 1fr; } }
+
+/* Sigil or Rune Link */
+.seg { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 6px; }
+.seg button { font-size: 17px; padding: 6px 16px; }
+.seg button[aria-checked="true"] { background: var(--volt); color: #000; border-color: var(--volt); }
+.seg button:disabled { opacity: 0.45; cursor: default; }
+#fw-pick { margin-bottom: 14px; }

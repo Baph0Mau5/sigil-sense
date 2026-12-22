@@ -2,6 +2,7 @@
 # Start the Sigil flasher.
 #   flasher/run.sh           download the latest firmware release, then open the flasher
 #   flasher/run.sh --local   use the firmware built on this computer (firmware/sigil-sense/build)
+#   RUNE_LINK_ZIP=<zip> ...  also offer Rune Link (rune-link-firmware.zip from a Rune release)
 # Needs: python3; for releases, the GitHub CLI (gh) logged in to an account with access to the repo.
 # Opens http://localhost:8742 (Web Serial needs Chrome, Edge, Brave or Opera).
 set -euo pipefail
@@ -28,6 +29,10 @@ else
     echo "Firmware $tag already downloaded."
   fi
 fi
+
+# Rune Link too: RUNE_LINK_ZIP=<rune-link-firmware.zip> (from a Rune release, or Rune's
+# scripts/build-runelink.sh) adds it to the firmware here.
+if [ -n "${RUNE_LINK_ZIP:-}" ]; then python3 add_runelink.py "$RUNE_LINK_ZIP" firmware; fi
 
 url="http://localhost:$PORT/"
 echo "Sigil flasher: $url   (Ctrl+C to stop)"

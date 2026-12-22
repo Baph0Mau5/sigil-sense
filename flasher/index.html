@@ -11,7 +11,7 @@
 <main>
   <header>
     <h1>SIGIL<span class="sep">//</span>FLASHER</h1>
-    <div class="sub">sigil-sense for ESP32 boards · <span id="fw-version">no firmware loaded</span></div>
+    <div class="sub">sigil-sense for ESP32 boards, Rune Link for the dongles · <span id="fw-version">no firmware loaded</span></div>
   </header>
 
   <ol class="steps">
@@ -43,6 +43,11 @@
   </section>
 
   <section class="card" id="choose" hidden>
+    <div id="fw-pick" hidden>
+      <h2>What goes on it?</h2>
+      <div class="seg" id="fw-buttons" role="radiogroup" aria-label="Firmware"></div>
+      <p class="dim" id="fw-about"></p>
+    </div>
     <h2>Which board is this?</h2>
     <p class="dim">Best guesses for this chip first. Pick the one in your hand.</p>
     <div id="choices"></div>
@@ -52,6 +57,7 @@
       <h2>Confirm</h2>
       <dl class="facts">
         <dt>Board</dt><dd id="c-board"></dd>
+        <dt>Firmware</dt><dd id="c-fw"></dd>
         <dt>Device</dt><dd id="c-chip"></dd>
         <dt>Saved settings</dt><dd id="c-settings"></dd>
       </dl>
