@@ -5,6 +5,7 @@
 //      $M/library/aes.c $M/library/aesni.c $M/library/aesce.c $M/library/sha256.c $M/library/platform_util.c -lm
 #include "sigil_proto.h"
 #include "nmea.h"
+#include "lc76g.h"
 #include "led_pattern.h"
 #include "wigle.h"
 #include "secparse.h"
@@ -412,6 +413,110 @@ static void test_hop_plan(void) {
     CHECK(hop_dwell_ms(4, true, 14) == HOP_PARK_MS, "short node slice keeps 250 ms");
 }
 
+// ---- LC76G over I2C: a made-up receiver that behaves the way the real one was measured to ----
+static struct {
+    bool fitted, idle, locked, deny;    // deny: another task holds the bus
+    bool called, broken;                // called: woken inside this lock; broken: refuses everything
+    uint32_t reg, len, forced;          // the last request; forced: answer this length instead
+    char text[4096]; size_t n, at;
+    int bad, probes, writes, max_read;  // bad: bus used without the lock
+} s_rx;
+static bool rx_probe(uint8_t a) { s_rx.bad += !s_rx.locked; s_rx.probes++; return s_rx.fitted && (a == 0x50 || a == 0x54 || a == 0x58); }
+static bool rx_write(uint8_t a, const uint8_t *d, size_t n) {
+    s_rx.bad += !s_rx.locked; s_rx.writes++;
+    if (!s_rx.fitted || s_rx.broken) return false;
+    if (a == 0x58) { if (s_rx.reg == 0xAA531000u && n == 1) s_rx.idle = false; return true; }
+    if (a != 0x50) return false;
+    if (n == 1) { s_rx.called = true; return true; }
+    if (n != 8) return false;
+    s_rx.reg = d[0] | (uint32_t)d[1] << 8 | (uint32_t)d[2] << 16 | (uint32_t)d[3] << 24;
+    s_rx.len = d[4] | (uint32_t)d[5] << 8 | (uint32_t)d[6] << 16 | (uint32_t)d[7] << 24;
+    return true;
+}
+static bool rx_read(uint8_t a, uint8_t *d, size_t n) {
+    s_rx.bad += !s_rx.locked;
+    if (!s_rx.fitted || s_rx.broken || a != 0x54 || n != s_rx.len) return false;
+    if ((int)n > s_rx.max_read) s_rx.max_read = (int)n;
+    if (s_rx.reg == 0xAA512000u) {
+        if (s_rx.at + n > s_rx.n) return false;
+        memcpy(d, s_rx.text + s_rx.at, n); s_rx.at += n;
+        return true;
+    }
+    if (!s_rx.called || n != 4) return false;         // a length is only given inside the lock that woke it
+    uint32_t v = s_rx.reg == 0xAA510004u ? 512 : s_rx.forced ? s_rx.forced : s_rx.idle ? 0 : (uint32_t)(s_rx.n - s_rx.at);
+    for (int i = 0; i < 4; i++) d[i] = (uint8_t)(v >> (8 * i));
+    return true;
+}
+static bool rx_lock(void) { if (s_rx.deny) return false; s_rx.bad += s_rx.locked; s_rx.locked = true; s_rx.called = false; return true; }
+static void rx_unlock(void) { s_rx.locked = false; }
+static void rx_pause(void) {}
+static bool lc_fix_cb(const sigil_gps_t *g, void *ctx) { (void)g; ++*(int *)ctx; return true; }
+
+static void test_lc76g(void) {
+    static const lc76g_io_t io = { rx_probe, rx_write, rx_read, rx_lock, rx_unlock, rx_pause };
+    static const char rmc[] = "$GPRMC,123519,A,0007.038,N,00011.000,E,022.4,084.4,230394,,*XX\r\n";
+    uint8_t buf[256]; lc76g_t g; uint32_t now = 0xFFFFFF00u;   // the clock wraps during the test
+    memset(&s_rx, 0, sizeof s_rx);
+
+    lc76g_init(&g, &io, now);
+    CHECK(lc76g_poll(&g, now, buf, sizeof buf) == 0 && !g.present && s_rx.writes == 0, "lc76g: nothing fitted, nothing written");
+    int p = s_rx.probes;
+    lc76g_poll(&g, now += LC76G_RECHECK_MS - 1, buf, sizeof buf);
+    CHECK(s_rx.probes == p, "lc76g: not looked for again too soon");
+    lc76g_poll(&g, ++now, buf, sizeof buf);
+    CHECK(s_rx.probes > p, "lc76g: looked for again across the clock wrap");
+
+    // Plugged in: five sentences come out whole, in short reads, and parse.
+    char one[96]; unsigned ck = 0;
+    for (const char *c = rmc + 1; *c != '*'; c++) ck ^= (unsigned char)*c;
+    snprintf(one, sizeof one, "%.*s*%02X\r\n", (int)(strchr(rmc, '*') - rmc), rmc, ck);
+    for (int i = 0; i < 5; i++) s_rx.n += (size_t)snprintf(s_rx.text + s_rx.n, sizeof s_rx.text - s_rx.n, "%s", one);
+    s_rx.fitted = true;
+    nmea_t nm; nmea_init(&nm);
+    char got[4096]; size_t have = 0; int fixes = 0;
+    for (int i = 0; i < 2000 && have < s_rx.n; i++) {
+        int n = lc76g_poll(&g, now += 20, buf, sizeof buf);
+        if (n > 0) { memcpy(got + have, buf, (size_t)n); have += (size_t)n; nmea_feed(&nm, (char *)buf, n, lc_fix_cb, &fixes); }
+    }
+    CHECK(g.present && have == s_rx.n && !memcmp(got, s_rx.text, have), "lc76g: text arrives whole and in order");
+    CHECK(nm.lines == 5 && fixes > 0, "lc76g: the sentences parse");
+    CHECK(s_rx.max_read <= LC76G_READ_MAX, "lc76g: no read holds the bus for long");
+
+    // A busy bus costs nothing: same text, next turn, not counted as a failure.
+    s_rx.at = 0; s_rx.deny = true;
+    for (int i = 0; i < 200; i++) lc76g_poll(&g, now += 20, buf, sizeof buf);
+    CHECK(g.present && g.fails == 0 && s_rx.at == 0, "lc76g: a busy bus is not a failure");
+    s_rx.deny = false;
+    CHECK(lc76g_poll(&g, now += 20, buf, sizeof buf) == LC76G_READ_MAX, "lc76g: reads on once the bus is free");
+
+    // Idle: says nothing is waiting until it is sent a byte.
+    s_rx.idle = true;
+    int n = 0;
+    for (int i = 0; i < 200 && n == 0; i++) n = lc76g_poll(&g, now += 20, buf, sizeof buf);
+    CHECK(!s_rx.idle && n > 0, "lc76g: an idle receiver is woken");
+
+    // A backlog is thrown away until what is left is recent.
+    memset(s_rx.text, 'x', sizeof s_rx.text); s_rx.n = 3000; s_rx.at = 0;
+    n = 0;
+    for (int i = 0; i < 2000 && n <= 0; i++) { n = lc76g_poll(&g, now += 20, buf, sizeof buf); if (n < 0) CHECK(n == LC76G_SKIPPED, "lc76g: old text skipped"); }
+    CHECK(s_rx.n - s_rx.at + (size_t)n <= LC76G_STALE, "lc76g: the first text kept is recent");
+
+    // A damaged length is refused, not read.
+    size_t at = s_rx.at; s_rx.forced = 0xFFFFFFFFu;
+    for (int i = 0; i < 20; i++) CHECK(lc76g_poll(&g, now += 20, buf, sizeof buf) == 0, "lc76g: damaged length gives no text");
+    CHECK(s_rx.at == at && g.fails > 0 && g.present, "lc76g: damaged length is a failure");
+    s_rx.forced = 0;
+
+    // Unplugged, then plugged back in.
+    s_rx.fitted = false;
+    for (int i = 0; i < 1000 && g.present; i++) lc76g_poll(&g, now += 20, buf, sizeof buf);
+    CHECK(!g.present, "lc76g: an unplugged receiver is noticed");
+    s_rx.fitted = true; n = 0;
+    for (int i = 0; i < 1000 && n == 0; i++) n = lc76g_poll(&g, now += 20, buf, sizeof buf);
+    CHECK(g.present && n > 0, "lc76g: and found again");
+    CHECK(s_rx.bad == 0 && !s_rx.locked, "lc76g: the bus is only used under the lock, and always given back");
+}
+
 int main(void) {
     test_hop_plan();
     char buf[512];
@@ -457,6 +562,23 @@ int main(void) {
     // Overflow safety: tiny buffer must fail cleanly, not corrupt memory.
     char tiny[8];
     CHECK(sigil_fmt_wifi(tiny, sizeof tiny, "AA:BB:CC:DD:EE:FF", "toolong", 6, -57, "WPA2", &g) == -1, "overflow -> -1");
+    {   // At every size, a line either fits or fails, and nothing past the buffer is touched.
+        char room[512], want[512];
+        for (int ble = 0; ble < 2; ble++) {
+            int full = ble ? sigil_fmt_ble(want, sizeof want, "02:00:00:00:00:01", "a tag", -60, "random", &g)
+                           : sigil_fmt_wifi(want, sizeof want, "02:00:00:00:00:01", "a net", 6, -57, "WPA2", &g);
+            bool past = false, wrong = full <= 0;
+            for (size_t cap = 0; cap <= (size_t)full + 1; cap++) {
+                memset(room, 0x5A, sizeof room);
+                int n = ble ? sigil_fmt_ble(room, cap, "02:00:00:00:00:01", "a tag", -60, "random", &g)
+                            : sigil_fmt_wifi(room, cap, "02:00:00:00:00:01", "a net", 6, -57, "WPA2", &g);
+                for (size_t i = cap; i < sizeof room; i++) past |= room[i] != 0x5A;
+                wrong |= cap <= (size_t)full ? n != -1 : n != full || strcmp(room, want) != 0;
+            }
+            CHECK(!past, ble ? "ble line stays in its buffer" : "wifi line stays in its buffer");
+            CHECK(!wrong, ble ? "ble line fits or fails" : "wifi line fits or fails");
+        }
+    }
 
     // ---- command parsing ----
     sigil_cmd_t c;
@@ -743,6 +865,7 @@ int main(void) {
     test_updb();
     test_peers();
     test_breathe();
+    test_lc76g();
     {   // GPS date/time -> Unix time, for the clock that dates the SD card's files
         sigil_gps_t g = { .year = 2026, .mon = 11, .day = 22, .hour = 19, .min = 35, .sec = 11 };
         CHECK(nmea_epoch(&g) == 1795376111LL, "epoch 2026-11-22 19:35:11");

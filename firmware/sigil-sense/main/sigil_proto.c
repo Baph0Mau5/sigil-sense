@@ -32,6 +32,7 @@ int sigil_json_quote(char *out, size_t cap, const char *src) {
 
 // Append `,"lat":..,"lon":..` etc. for a fix; returns new offset or -1 on overflow.
 static int append_gps(char *out, size_t cap, size_t o, const sigil_gps_t *g) {
+    if (o >= cap) return -1;                     // the line is already too long: cap - o would wrap
     if (!g || !g->valid) return (int)o;
     int n = snprintf(out + o, cap - o, ",\"lat\":%.6f,\"lon\":%.6f,\"alt\":%.1f,\"gps\":%d",
                      g->lat, g->lon, g->alt, g->fix);

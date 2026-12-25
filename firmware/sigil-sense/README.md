@@ -75,7 +75,7 @@ host, with no board needed:
 M=$IDF_PATH/components/mbedtls/mbedtls; J=$IDF_PATH/components/json/cJSON   # ESP-IDF's mbedtls and cJSON sources
 cd test && cc -I../main -I$M/include -I$J test_firmware.c ../main/sigil_proto.c ../main/nmea.c ../main/secparse.c \
   ../main/wigle.c ../main/upload_fmt.c ../main/cluster_proto.c ../main/led_pattern.c ../main/lora_proto.c \
-  ../main/lora_crypto.c ../main/detect_sig.c ../main/logdedup.c ../main/upload_db.c ../main/hop_plan.c $J/cJSON.c \
+  ../main/lora_crypto.c ../main/detect_sig.c ../main/logdedup.c ../main/upload_db.c ../main/hop_plan.c ../main/lc76g.c $J/cJSON.c \
   $M/library/aes.c $M/library/aesni.c $M/library/aesce.c $M/library/sha256.c $M/library/platform_util.c -lm -o t && ./t
 ```
 
@@ -270,6 +270,10 @@ every frame received, not just the reported ones.
   logging are verified there, and its five-way switch and menu were confirmed by hand. See
   `HARDWARE.md`.
 - The AWOK Dual C5 Mini profiles are untested on hardware.
+- Waveshare C5 Touch 3.5 (2026-12-17): touch, the battery gauge and an LC76G GPS on I2C work
+  together while scanning Wi-Fi on both bands and BLE. In a three-minute run, about 6,800 GPS,
+  6,100 touch and 190 battery transfers had no failures, and the GPS got a 3D fix. Plugging the
+  GPS in or out while running is covered by the host tests only.
 - Upload (2026-11-14, Mini v3): falling through from an absent network to the next one,
   the verified HTTPS connection and the WiGLE and WDGWars key checks work (`upload test`).
   WDGWars accepted files from the board (HTTP 202) and its rate limit was seen and handled.

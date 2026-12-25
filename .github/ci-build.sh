@@ -10,7 +10,7 @@ command -v cc >/dev/null || { apt-get update -qq && apt-get install -y -qq gcc l
   M=$IDF_PATH/components/mbedtls/mbedtls; J=$IDF_PATH/components/json/cJSON
   cc -I../main -I$M/include -I$J test_firmware.c ../main/sigil_proto.c ../main/nmea.c ../main/secparse.c \
      ../main/wigle.c ../main/upload_fmt.c ../main/cluster_proto.c ../main/led_pattern.c ../main/lora_proto.c \
-     ../main/lora_crypto.c ../main/detect_sig.c ../main/logdedup.c ../main/upload_db.c ../main/hop_plan.c $J/cJSON.c \
+     ../main/lora_crypto.c ../main/detect_sig.c ../main/logdedup.c ../main/upload_db.c ../main/hop_plan.c ../main/lc76g.c $J/cJSON.c \
      $M/library/aes.c $M/library/aesni.c $M/library/aesce.c $M/library/sha256.c $M/library/platform_util.c \
      -lm -o /tmp/test_firmware
   /tmp/test_firmware )

@@ -76,6 +76,7 @@ bool ble_ctl_pairing_open(void) { return esp_timer_get_time() < (int64_t)PAIR_WI
 static int cmd_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *ctxt, void *arg) {
     (void)conn; (void)attr; (void)arg;
     if (ctxt->op != BLE_GATT_ACCESS_OP_WRITE_CHR) return BLE_ATT_ERR_UNLIKELY;
+    if (!s_secure) return BLE_ATT_ERR_INSUFFICIENT_AUTHEN;   // a bonded link only (see ENC_CHANGE)
     cmd_t c;
     uint16_t n = 0;
     if (ble_hs_mbuf_to_flat(ctxt->om, c.s, sizeof c.s - 1, &n) != 0) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
@@ -88,6 +89,7 @@ static int cmd_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt 
 static int ota_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *ctxt, void *arg) {
     (void)conn; (void)attr; (void)arg;
     if (ctxt->op != BLE_GATT_ACCESS_OP_WRITE_CHR) return BLE_ATT_ERR_UNLIKELY;
+    if (!s_secure) return BLE_ATT_ERR_INSUFFICIENT_AUTHEN;   // a bonded link only (see ENC_CHANGE)
     static uint8_t buf[520];                           // the host task runs one access at a time
     uint16_t n = 0;
     if (ble_hs_mbuf_to_flat(ctxt->om, buf, sizeof buf, &n) != 0) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
@@ -133,6 +135,14 @@ static int gap_cb(struct ble_gap_event *ev, void *arg) {
         if (bond_count() > s_bonds_at_connect && !ble_ctl_pairing_open()) {
             ESP_LOGW(TAG, "pairing refused: window closed (power-cycle the board to pair a new phone)");
             ble_store_util_delete_peer(&d.peer_id_addr);
+            ble_gap_terminate(ev->enc_change.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+            break;
+        }
+        // The control link must be bonded. A central that encrypts without bonding (it cleared the
+        // bonding bit in its pairing request) would otherwise stay connected with s_secure false,
+        // and the command and OTA writes do not re-check it. Drop it here so it never reaches them.
+        if (d.sec_state.encrypted && !d.sec_state.bonded) {
+            ESP_LOGW(TAG, "dropping an encrypted but unbonded link");
             ble_gap_terminate(ev->enc_change.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
             break;
         }

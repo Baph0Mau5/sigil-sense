@@ -101,3 +101,4 @@ int upload_log_delete(int no);
 // Host command `logdel <n>`: deletes, then reports {"t":"logdel","no":n,"ok":..,"why":..}.
 void upload_emit_log_delete(int no);
 void upload_emit_log(int no);
+void upload_emit_log_get(int no, long off);   // `logget`: a log's bytes, a window at a time

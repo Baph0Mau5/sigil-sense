@@ -37,6 +37,7 @@ void lora_command(const char *a) { (void)a; }
 #include "sx1262.h"
 #include "driver/spi_master.h"
 #include "soc/soc_caps.h"
+#include "nvs.h"
 
 static const char *TAG = "lora";
 #define MAX_NODES 200
@@ -55,6 +56,26 @@ static const struct { uint8_t preset, dwell_s; } SURVEY[] = {
 };
 #define SURVEY_N (int)(sizeof SURVEY / sizeof SURVEY[0])
 #define LW_HOP_MS 500                  // LoRaWAN: next channel / spreading factor this often
+
+// Dual (the default): Meshtastic and MeshCore at once, on one radio. Home is the MeshCore preset
+// (short symbols, so its 16-symbol preamble is ~33 ms); every DUAL_HOME_MS the radio hops to the
+// Meshtastic preset for a 2-symbol channel activity check (~16 ms at LongFast) and comes back.
+// LongFast's preamble is ~131 ms, so a check always lands inside one; on a hit the chip goes
+// straight into receive for that packet. A MeshCore packet that has started arriving at home is
+// never left for a check. Squatch Watch (SquachWatch-CYD) does the same; written from the protocol.
+#define LP_DUAL -3
+#define DUAL_HOME_MS 60
+#define DUAL_STAY_MS 700               // a MeshCore preamble/header seen at home: stay this long
+#define DUAL_CAD_RX_MS 300             // after a hit: receive this long for the header to arrive
+static int s_dual_mc = LP_P_MC_SOCAL, s_dual_mt = LP_P_MT_LONGFAST;
+static volatile bool s_survey;         // the old preset survey instead of dual
+static unsigned s_cad_n, s_cad_hit, s_cad_pkt, s_cad_to, s_cad_pre, s_cad_hdr, s_cad_bad;
+static volatile bool s_dual_swap;
+static volatile int s_cadpoll = -1;    // test: CAD -> receive in a loop on one preset, no hopping
+static int64_t s_cadpoll_until;      // test: home on the Meshtastic preset, checks on MeshCore (proves CAD on a busy channel)
+// The KCT8103L front end's receive LNA adds ~17 dB before the chip measures: report the antenna level.
+#define FEM_LNA_DB 17
+static int antenna_rssi(int chip_rssi) { return !strcmp(sx_fem_name(), "KCT8103L") && sx_fem_lna(-1) ? chip_rssi - FEM_LNA_DB : chip_rssi; }
 
 static lora_hooks_t s_h;
 static SemaphoreHandle_t s_mx;
@@ -152,12 +173,18 @@ static void json_str(char *o, size_t cap, const char *s) {
 }
 static void report(const lora_pkt_t *p, const lp_preset_t *pr, const lora_node_t *n) {
     static const char *const NET[] = { "mt", "mc", "lw", "sweep" };
-    char info[100], line[400];
+    char info[100], line[480];
     json_str(info, sizeof info, p->info);
     if (s_h.emit) {
+        // The sender as Rune keeps it (name, hops, where it says it is), so the app needs no node list.
+        char nm[80] = "", npos[64] = "";
+        if (n) json_str(nm, sizeof nm, n->name);
+        if (n && n->has_pos) snprintf(npos, sizeof npos, ",\"lat\":%.6f,\"lon\":%.6f", n->lat, n->lon);
         int k = snprintf(line, sizeof line, "@SIGIL {\"t\":\"lora\",\"net\":\"%s\",\"preset\":\"%s\",\"freq\":%.3f,\"sf\":%u,"
-                         "\"rssi\":%d,\"snr\":%.2f,\"len\":%u,\"from\":\"%08x\",\"what\":\"%s\",\"info\":\"%s\"}\n",
-                         NET[p->net], pr->name, p->freq, p->sf, p->rssi, p->snr, p->len, (unsigned)p->from, p->what, info);
+                         "\"rssi\":%d,\"snr\":%.2f,\"len\":%u,\"from\":\"%08x\",\"what\":\"%s\",\"info\":\"%s\","
+                         "\"name\":\"%s\",\"hops\":%u%s}\n",
+                         NET[p->net], pr->name, p->freq, p->sf, p->rssi, p->snr, p->len, (unsigned)p->from, p->what, info,
+                         nm, n ? n->hops : 0, npos);
         if (k > 0 && k < (int)sizeof line) s_h.emit(line, k);
     }
     // SD: utc, our position, then the packet. Written with or without a fix, since the mesh
@@ -453,11 +480,75 @@ static int wanted(int64_t now) {
     if (s_sweep_view) return LP_P_SWEEP;
     if (s_chat >= 0) return chat_preset(s_chat);
     if (s_lock >= 0) return s_lock;
+    if (!s_survey) return LP_DUAL;
     if (now >= s_slot_end_us) {
         s_survey_i = (s_survey_i + 1) % SURVEY_N;
         s_slot_end_us = now + SURVEY[s_survey_i].dwell_s * 1000000LL;
     }
     return SURVEY[s_survey_i].preset;
+}
+
+// A packet (n > 0), a bad one (n < 0) or nothing (0) from the radio, on `preset`.
+static void got(const uint8_t *buf, int n, int rssi, float snr, int preset, double lw_freq, uint8_t lw_sf) {
+    if (n == 0) return;
+    rssi = antenna_rssi(rssi);
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    if (n < 0) s_st.crc_err++;
+    else { s_st.last_rssi = rssi; s_st.last_snr = snr; }
+    xSemaphoreGive(s_mx);
+    if (n < 0) return;
+    const lp_preset_t *p = lp_preset(preset);
+    if (!p) return;
+    if (p->net == LP_NET_MT) handle_mt(buf, n, rssi, snr, preset);
+    else if (p->net == LP_NET_MC) handle_mc(buf, n, rssi, snr, preset);
+    else if (p->net == LP_NET_LW) handle_lw(buf, n, rssi, snr, preset, lw_freq, lw_sf);
+}
+
+// One turn of dual listening: wait at the MeshCore home, then (unless a packet is arriving there)
+// a channel activity check on the Meshtastic preset.
+static int64_t s_mc_stay_until;
+static void dual_step(uint8_t *buf, size_t cap) {
+    int home = s_dual_swap ? s_dual_mt : s_dual_mc, visit = s_dual_swap ? s_dual_mc : s_dual_mt;
+    if (s_tuned != home) tune(home);
+    int rssi = 0; float snr = 0;
+    int n = sx_wait_rx(buf, cap, &rssi, &snr, pdMS_TO_TICKS(DUAL_HOME_MS));
+    if (n) { got(buf, n, rssi, snr, home, 0, 0); return; }
+    int64_t now = esp_timer_get_time();
+    if (sx_arriving()) s_mc_stay_until = now + DUAL_STAY_MS * 1000LL;
+    if (now < s_mc_stay_until) return;
+    const lp_preset_t *vp = lp_preset(visit);
+    if (!vp || !sx_config(vp->freq, vp->bw, vp->sf, vp->cr, vp->sync, vp->preamble)) return;
+    s_tuned = visit;
+    s_cad_n++;
+    if (sx_cad(DUAL_CAD_RX_MS) == 1) {
+        s_cad_hit++;
+        n = sx_wait_rx(buf, cap, &rssi, &snr, pdMS_TO_TICKS(lp_airtime_ms(vp, 255) + DUAL_CAD_RX_MS));
+        if (n > 0) s_cad_pkt++;
+        else {                                       // why not: what the chip saw after the hit
+            uint16_t q = sx_last_irq();
+            if (q & 0x200) s_cad_to++;
+            if (q & 0x004) s_cad_pre++;
+            if (q & 0x010) s_cad_hdr++;
+            if (n < 0) s_cad_bad++;
+        }
+        got(buf, n, rssi, snr, visit, 0, 0);
+    }
+    s_tuned = -1; // back home next turn
+}
+
+static void dual_save(void) {
+    nvs_handle_t h;
+    if (nvs_open("lora", NVS_READWRITE, &h) != ESP_OK) return;
+    nvs_set_u8(h, "dmc", (uint8_t)s_dual_mc); nvs_set_u8(h, "dmt", (uint8_t)s_dual_mt); nvs_set_u8(h, "survey", s_survey ? 1 : 0);
+    nvs_commit(h); nvs_close(h);
+}
+static void dual_load(void) {
+    nvs_handle_t h; uint8_t v;
+    if (nvs_open("lora", NVS_READONLY, &h) != ESP_OK) return;
+    if (nvs_get_u8(h, "dmc", &v) == ESP_OK && lp_preset(v) && lp_preset(v)->net == LP_NET_MC) s_dual_mc = v;
+    if (nvs_get_u8(h, "dmt", &v) == ESP_OK && lp_preset(v) && lp_preset(v)->net == LP_NET_MT) s_dual_mt = v;
+    if (nvs_get_u8(h, "survey", &v) == ESP_OK) s_survey = v != 0;
+    nvs_close(h);
 }
 
 static void lora_task(void *arg) {
@@ -473,6 +564,23 @@ static void lora_task(void *arg) {
         int64_t now = esp_timer_get_time();
         int want = wanted(now);
         if (want == LP_P_SWEEP) { sweep_pass(); continue; }
+        if (s_cadpoll >= 0) {
+            const lp_preset_t *cp = lp_preset(s_cadpoll);
+            if (now > s_cadpoll_until || !cp) { s_cadpoll = -1; s_tuned = -1; continue; }
+            if (s_tuned != s_cadpoll) { sx_config(cp->freq, cp->bw, cp->sf, cp->cr, cp->sync, cp->preamble); s_tuned = s_cadpoll; }
+            s_cad_n++;
+            int d = sx_cad(DUAL_CAD_RX_MS);
+            if (d == 1) {
+                s_cad_hit++;
+                int rssi = 0; float snr = 0;
+                int n = sx_wait_rx(buf, sizeof buf, &rssi, &snr, pdMS_TO_TICKS(lp_airtime_ms(cp, 255) + DUAL_CAD_RX_MS));
+                if (n > 0) s_cad_pkt++;
+                else { uint16_t q = sx_last_irq(); if (q & 0x200) s_cad_to++; if (q & 0x004) s_cad_pre++; if (q & 0x010) s_cad_hdr++; if (n < 0) s_cad_bad++; }
+                got(buf, n, rssi, snr, s_cadpoll, 0, 0);
+            }
+            continue;
+        }
+        if (want == LP_DUAL) { dual_step(buf, sizeof buf); continue; }
         if (want == LP_P_LORAWAN) {
             if (s_tuned != LP_P_LORAWAN || now >= lw_next) {          // hop channel and spreading factor
                 const lp_preset_t *p = lp_preset(LP_P_LORAWAN);
@@ -493,17 +601,7 @@ static void lora_task(void *arg) {
         }
         int rssi = 0; float snr = 0;
         int n = sx_wait_rx(buf, sizeof buf, &rssi, &snr, pdMS_TO_TICKS(100));
-        if (n == 0) continue;
-        xSemaphoreTake(s_mx, portMAX_DELAY);
-        if (n < 0) s_st.crc_err++;
-        else { s_st.last_rssi = rssi; s_st.last_snr = snr; }
-        xSemaphoreGive(s_mx);
-        if (n < 0) continue;
-        const lp_preset_t *p = lp_preset(s_tuned);
-        if (!p) continue;
-        if (p->net == LP_NET_MT) handle_mt(buf, n, rssi, snr, s_tuned);
-        else if (p->net == LP_NET_MC) handle_mc(buf, n, rssi, snr, s_tuned);
-        else if (p->net == LP_NET_LW) handle_lw(buf, n, rssi, snr, s_tuned, lw_freq, lw_sf);
+        got(buf, n, rssi, snr, s_tuned, lw_freq, lw_sf);
     }
 }
 
@@ -545,6 +643,7 @@ bool lora_start(const lora_hooks_t *hooks, const uint8_t mac[6]) {
     if (!sx_init(&pins)) { ESP_LOGW(TAG, "no LoRa radio"); return false; }
     strlcpy(s_st.chip, sx_chip_name(), sizeof s_st.chip);
     s_st.present = true;
+    dual_load();
     s_present = true;
     xTaskCreate(lora_task, "lora", 6144, NULL, 4, NULL);
     ESP_LOGI(TAG, "up: %s, Meshtastic node !%08x \"%s\"", s_st.chip, (unsigned)s_st.node_num, s_st.name);
@@ -653,8 +752,10 @@ void lora_command(const char *a) {
     if (!*a) {
         const lp_preset_t *p = lp_preset(s.preset);
         say("@SIGIL {\"t\":\"lorastat\",\"chip\":\"%s\",\"node\":\"!%08x\",\"name\":\"%s\",\"on\":\"%s\",\"freq\":%.3f,\"sf\":%u,"
-            "\"lock\":\"%s\",\"chat\":%d,\"preambles\":%u,\"headers\":%u,\"pkts\":%u,\"crc_err\":%u,\"dups\":%u,\"nodes\":%u,\"mt_msgs\":%u,\"mc_msgs\":%u,\"tx\":%u,\"last_rssi\":%d}\n",
-            s.chip, (unsigned)s.node_num, s.name, p ? p->name : "-", s.freq, s.sf, s.lock >= 0 ? lp_preset(s.lock)->name : "survey",
+            "\"lock\":\"%s\",\"dual\":[\"%s\",\"%s\"],\"cad\":%u,\"cad_hits\":%u,\"cad_pkts\":%u,\"cad_miss\":[%u,%u,%u,%u],"
+            "\"chat\":%d,\"preambles\":%u,\"headers\":%u,\"pkts\":%u,\"crc_err\":%u,\"dups\":%u,\"nodes\":%u,\"mt_msgs\":%u,\"mc_msgs\":%u,\"tx\":%u,\"last_rssi\":%d}\n",
+            s.chip, (unsigned)s.node_num, s.name, p ? p->name : "-", s.freq, s.sf, s.lock >= 0 ? lp_preset(s.lock)->name : s_survey ? "survey" : "dual",
+            lp_preset(s_dual_mc)->name, lp_preset(s_dual_mt)->name, s_cad_n, s_cad_hit, s_cad_pkt, s_cad_to, s_cad_pre, s_cad_hdr, s_cad_bad,
             s.chat, pre, hdr, s.pkts, s.crc_err, s.dups, s.nodes, s.msgs[0], s.msgs[1], s.tx, s.last_rssi);
         return;
     }
@@ -663,8 +764,10 @@ void lora_command(const char *a) {
         for (int i = 0; lora_node_at(i, &n); i++) {
             char name[80];
             json_str(name, sizeof name, n.name);
-            say("@SIGIL {\"t\":\"loranode\",\"net\":%u,\"id\":\"%08x\",\"name\":\"%s\",\"rssi\":%d,\"snr\":%.2f,\"hops\":%u,\"pkts\":%u,\"age\":%u,\"pos\":%s}\n",
-                n.net, (unsigned)n.id, name, n.rssi, n.snr, n.hops, n.pkts, (unsigned)(uptime_s() - n.last_s), n.has_pos ? "true" : "false");
+            char pos[64] = "";
+            if (n.has_pos) snprintf(pos, sizeof pos, ",\"lat\":%.6f,\"lon\":%.6f", n.lat, n.lon);
+            say("@SIGIL {\"t\":\"loranode\",\"net\":%u,\"id\":\"%08x\",\"name\":\"%s\",\"rssi\":%d,\"snr\":%.2f,\"hops\":%u,\"pkts\":%u,\"age\":%u,\"pos\":%s%s}\n",
+                n.net, (unsigned)n.id, name, n.rssi, n.snr, n.hops, n.pkts, (unsigned)(uptime_s() - n.last_s), n.has_pos ? "true" : "false", pos);
         }
         return;
     }
@@ -679,10 +782,53 @@ void lora_command(const char *a) {
         return;
     }
     if (!strncmp(a, "lock ", 5)) {
-        int p = !strcmp(a + 5, "survey") ? -1 : preset_by_name(a + 5);
+        bool dual = !strcmp(a + 5, "dual"), survey = !strcmp(a + 5, "survey");
+        int p = dual || survey ? -1 : preset_by_name(a + 5);
         if (p == -2) { say("@SIGIL {\"t\":\"lora\",\"error\":\"unknown preset\"}\n"); return; }
+        if (dual || survey) { s_survey = survey; dual_save(); }
         lora_set_lock(p);
-        say("@SIGIL {\"t\":\"lora\",\"lock\":\"%s\"}\n", p >= 0 ? lp_preset(p)->name : "survey");
+        say("@SIGIL {\"t\":\"lora\",\"lock\":\"%s\"}\n", p >= 0 ? lp_preset(p)->name : s_survey ? "survey" : "dual");
+        return;
+    }
+    if (!strncmp(a, "cadpoll ", 8)) {    // test: "lora cadpoll <preset> <seconds>"
+        char nm[16] = { 0 }; int secs = 60;
+        sscanf(a + 8, "%15s %d", nm, &secs);
+        int p = preset_by_name(nm);
+        if (p < 0) { say("@SIGIL {\"t\":\"lora\",\"error\":\"unknown preset\"}\n"); return; }
+        s_cad_n = s_cad_hit = s_cad_pkt = s_cad_to = s_cad_pre = s_cad_hdr = s_cad_bad = 0;
+        s_cadpoll_until = esp_timer_get_time() + secs * 1000000LL; s_tuned = -1; s_cadpoll = p;
+        say("@SIGIL {\"t\":\"lora\",\"cadpoll\":\"%s\",\"secs\":%d}\n", lp_preset(p)->name, secs);
+        return;
+    }
+    if (!strncmp(a, "cadmode ", 8)) { sx_cad_mode(!strcmp(a + 8, "chip")); say("@SIGIL {\"t\":\"lora\",\"cadmode\":\"%s\"}\n", !strcmp(a + 8, "chip") ? "chip" : "manual"); return; }
+    if (!strcmp(a, "dual swap")) {       // test only, not saved
+        s_dual_swap = !s_dual_swap; s_cad_n = s_cad_hit = s_cad_pkt = s_cad_to = s_cad_pre = s_cad_hdr = s_cad_bad = 0; s_tuned = -1;
+        say("@SIGIL {\"t\":\"lora\",\"dual_swap\":%s}\n", s_dual_swap ? "true" : "false");
+        return;
+    }
+    // "lora dual <MeshCore preset> <Meshtastic preset>": what dual listening pairs (saved).
+    if (!strncmp(a, "dual ", 5)) {
+        char mc[16] = { 0 }, mt[16] = { 0 };
+        sscanf(a + 5, "%15s %15s", mc, mt);
+        int pc = preset_by_name(mc), pt = mt[0] ? preset_by_name(mt) : s_dual_mt;
+        if (pc < 0 || lp_preset(pc)->net != LP_NET_MC || pt < 0 || lp_preset(pt)->net != LP_NET_MT) {
+            say("@SIGIL {\"t\":\"lora\",\"error\":\"lora dual <meshcore preset> [meshtastic preset]\"}\n"); return;
+        }
+        s_dual_mc = pc; s_dual_mt = pt; s_tuned = -1; dual_save();
+        say("@SIGIL {\"t\":\"lora\",\"dual\":[\"%s\",\"%s\"]}\n", lp_preset(pc)->name, lp_preset(pt)->name);
+        return;
+    }
+    // Diagnostics: the average receive level where the radio listens now (not peak-held like the
+    // sweep), and the front end's receive LNA.
+    if (!strcmp(a, "rssi")) {
+        int mn = 0, mx = -200; long sum = 0; const int N = 200;
+        for (int i = 0; i < N; i++) { int r = sx_rssi_inst(); sum += r; if (r < mn) mn = r; if (r > mx) mx = r; vTaskDelay(pdMS_TO_TICKS(5)); }
+        say("@SIGIL {\"t\":\"lorarssi\",\"freq\":%.3f,\"avg\":%d,\"min\":%d,\"max\":%d,\"chip_avg\":%ld,\"fem\":\"%s\",\"lna\":%s}\n", s.freq, antenna_rssi((int)(sum / N)), antenna_rssi(mn), antenna_rssi(mx), sum / N, sx_fem_name(), sx_fem_lna(-1) ? "true" : "false");
+        return;
+    }
+    if (!strncmp(a, "lna ", 4)) {
+        sx_fem_lna(!strcmp(a + 4, "on") ? 1 : 0);
+        say("@SIGIL {\"t\":\"lora\",\"lna\":%s}\n", sx_fem_lna(-1) ? "true" : "false");
         return;
     }
     if (!strncmp(a, "send ", 5)) {
@@ -693,6 +839,6 @@ void lora_command(const char *a) {
         say("@SIGIL {\"t\":\"lora\",\"queued\":%s}\n", ok ? "true" : "false");
         return;
     }
-    say("@SIGIL {\"t\":\"lora\",\"error\":\"lora | lora nodes | lora lock <preset>|survey | lora send mt|mc <text>\"}\n");
+    say("@SIGIL {\"t\":\"lora\",\"error\":\"lora | lora nodes | lora lock <preset>|dual|survey | lora dual <mc> [mt] | lora send mt|mc <text> | lora rssi | lora lna on|off\"}\n");
 }
 #endif

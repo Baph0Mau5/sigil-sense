@@ -17,10 +17,31 @@
 #include "esp_adc/adc_oneshot.h"
 #include "esp_adc/adc_cali.h"
 #include "esp_adc/adc_cali_scheme.h"
+#ifdef SIGIL_BATT_CTL_PIN
+#include "driver/gpio.h"
+#endif
 #endif
 
 #ifndef SIGIL_BATT_ADC_DIV
 #define SIGIL_BATT_ADC_DIV 2
+#endif
+#ifndef SIGIL_BATT_ADC_DIV_MILLI
+#define SIGIL_BATT_ADC_DIV_MILLI (SIGIL_BATT_ADC_DIV * 1000)    // divider x1000 (Heltec V4: 5120)
+#endif
+// ADC range (boards.conf battatten=, in dB: 25 = 2.5). A high-resistance divider (Heltec V4)
+// reads more accurately on a low range; its 4.2 V cell is ~0.82 V at the pin.
+#if !defined(SIGIL_BATT_ATTEN_DB) || SIGIL_BATT_ATTEN_DB == 12
+#define BATT_ATTEN ADC_ATTEN_DB_12
+#define BATT_FALLBACK_MV 3100
+#elif SIGIL_BATT_ATTEN_DB == 6
+#define BATT_ATTEN ADC_ATTEN_DB_6
+#define BATT_FALLBACK_MV 1750
+#elif SIGIL_BATT_ATTEN_DB == 25
+#define BATT_ATTEN ADC_ATTEN_DB_2_5
+#define BATT_FALLBACK_MV 1250
+#else
+#define BATT_ATTEN ADC_ATTEN_DB_0
+#define BATT_FALLBACK_MV 950
 #endif
 #define READ_MS     5000
 #define BATT_MIN_MV 3000
@@ -63,19 +84,27 @@ static int read_mv(void) {
         sum += raw < 0 ? 0 : raw / 8;
         n++;
     }
-    return n ? sum / n * SIGIL_BATT_ADC_DIV : 0;
+    return n ? sum / n * SIGIL_BATT_ADC_DIV_MILLI / 1000 : 0;
 }
 #else
 static int read_mv(void) {
+#ifdef SIGIL_BATT_CTL_PIN
+    // The divider is only switched on while it is read, so it does not drain the cell.
+    gpio_set_level(SIGIL_BATT_CTL_PIN, 1);
+    vTaskDelay(pdMS_TO_TICKS(10));
+#endif
     int sum = 0, n = 0;
     for (int i = 0; i < 16; i++) {                   // average out ADC noise
         int raw, mv;
         if (adc_oneshot_read(s_adc, s_ch, &raw) != ESP_OK) continue;
         if (s_cali && adc_cali_raw_to_voltage(s_cali, raw, &mv) == ESP_OK) sum += mv;
-        else sum += raw * 3100 / 4095;               // uncalibrated fallback, 12 dB range
+        else sum += raw * BATT_FALLBACK_MV / 4095;   // uncalibrated fallback
         n++;
     }
-    return n ? sum / n * SIGIL_BATT_ADC_DIV : 0;
+#ifdef SIGIL_BATT_CTL_PIN
+    gpio_set_level(SIGIL_BATT_CTL_PIN, 0);
+#endif
+    return n ? sum / n * SIGIL_BATT_ADC_DIV_MILLI / 1000 : 0;
 }
 #endif
 static void battery_task(void *arg) {
@@ -119,16 +148,21 @@ void battery_start(void) {
     if (adc_oneshot_io_to_channel(SIGIL_BATT_ADC_PIN, &unit, &s_ch) != ESP_OK) { ESP_LOGE(TAG, "GPIO %d is not an ADC pin", SIGIL_BATT_ADC_PIN); return; }
     adc_oneshot_unit_init_cfg_t uc = { .unit_id = unit };
     if (adc_oneshot_new_unit(&uc, &s_adc) != ESP_OK) return;
-    adc_oneshot_chan_cfg_t cc = { .atten = ADC_ATTEN_DB_12, .bitwidth = ADC_BITWIDTH_DEFAULT };
+    adc_oneshot_chan_cfg_t cc = { .atten = BATT_ATTEN, .bitwidth = ADC_BITWIDTH_DEFAULT };
     adc_oneshot_config_channel(s_adc, s_ch, &cc);
 #if ADC_CALI_SCHEME_CURVE_FITTING_SUPPORTED
-    adc_cali_curve_fitting_config_t cf = { .unit_id = unit, .chan = s_ch, .atten = ADC_ATTEN_DB_12, .bitwidth = ADC_BITWIDTH_DEFAULT };
+    adc_cali_curve_fitting_config_t cf = { .unit_id = unit, .chan = s_ch, .atten = BATT_ATTEN, .bitwidth = ADC_BITWIDTH_DEFAULT };
     if (adc_cali_create_scheme_curve_fitting(&cf, &s_cali) != ESP_OK) s_cali = NULL;
 #elif ADC_CALI_SCHEME_LINE_FITTING_SUPPORTED
-    adc_cali_line_fitting_config_t lf = { .unit_id = unit, .atten = ADC_ATTEN_DB_12, .bitwidth = ADC_BITWIDTH_DEFAULT };
+    adc_cali_line_fitting_config_t lf = { .unit_id = unit, .atten = BATT_ATTEN, .bitwidth = ADC_BITWIDTH_DEFAULT };
     if (adc_cali_create_scheme_line_fitting(&lf, &s_cali) != ESP_OK) s_cali = NULL;
 #endif
-    ESP_LOGI(TAG, "battery voltage on GPIO %d (x%d)", SIGIL_BATT_ADC_PIN, SIGIL_BATT_ADC_DIV);
+#ifdef SIGIL_BATT_CTL_PIN
+    gpio_reset_pin(SIGIL_BATT_CTL_PIN);
+    gpio_set_direction(SIGIL_BATT_CTL_PIN, GPIO_MODE_OUTPUT);
+    gpio_set_level(SIGIL_BATT_CTL_PIN, 0);
+#endif
+    ESP_LOGI(TAG, "battery voltage on GPIO %d (x%d.%03d)", SIGIL_BATT_ADC_PIN, SIGIL_BATT_ADC_DIV_MILLI / 1000, SIGIL_BATT_ADC_DIV_MILLI % 1000);
     xTaskCreate(battery_task, "battery", 3072, NULL, 2, NULL);
 }
 #endif
@@ -137,7 +171,7 @@ void battery_get(battery_t *out) {
 }
 
 #elif defined(SIGIL_GAUGE_AXP2101) && defined(SIGIL_I2C_SDA)
-// ---- AXP2101 power chip (Waveshare AMOLED 1.75C): its own fuel gauge on the board's I2C bus ----
+// ---- AXP2101 power chip (Waveshare AMOLED 1.75C, C5 Touch LCD 3.5): its own fuel gauge on the board's I2C bus ----
 // Registers from the AXP2101 datasheet: 0x00 status 1 (bit 3 = battery present), 0x01
 // status 2 (bits 6:5 = 1 charging, 2 discharging), 0x34/0x35 battery voltage (14 bits, mV),
 // 0xA4 battery percent. Only the measurement switches are touched (0x68 bit 0 battery detect,
@@ -153,12 +187,19 @@ static const char *TAG = "battery";
 static i2c_master_dev_handle_t s_axp;
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 static battery_t s_bat;
-static bool axp_read(uint8_t reg, uint8_t *v) { return i2c_master_transmit_receive(s_axp, &reg, 1, v, 1, 100) == ESP_OK; }
+static bool axp_read(uint8_t reg, uint8_t *v) {
+    if (!board_i2c_lock(1000)) return false;
+    bool ok = i2c_master_transmit_receive(s_axp, &reg, 1, v, 1, 100) == ESP_OK;
+    board_i2c_unlock();
+    return ok;
+}
 static void axp_set_bits(uint8_t reg, uint8_t bits) {
     uint8_t v;
     if (!axp_read(reg, &v) || (v & bits) == bits) return;
     uint8_t w[2] = { reg, (uint8_t)(v | bits) };
+    if (!board_i2c_lock(1000)) return;
     i2c_master_transmit(s_axp, w, 2, 100);
+    board_i2c_unlock();
 }
 static void battery_task(void *arg) {
     (void)arg;

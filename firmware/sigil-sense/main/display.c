@@ -10,15 +10,33 @@
 #define SIGIL_SD_CS -1
 #endif
 
-#ifdef SIGIL_PWR_PIN
+#if defined(SIGIL_PWR_PIN) || defined(SIGIL_VEXT_PIN) || defined(SIGIL_BOOT_OUTS)
 #include "driver/gpio.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 void board_power_on(void) {
-    // T-Deck: one pin powers the keyboard, radio, GPS and touch. The keyboard's own chip
-    // needs a moment to boot before it answers on I2C.
+#ifdef SIGIL_BOOT_OUTS
+    // Pins boards.conf drives at boot (out=<gpio>:<level>), e.g. the Heltec V4's GPS enable
+    // (low), reset (high = run) and standby (high = awake).
+    static const int8_t outs[] = { SIGIL_BOOT_OUTS };
+    for (unsigned i = 0; i + 1 < sizeof outs; i += 2) {
+        gpio_reset_pin(outs[i]);
+        gpio_set_direction(outs[i], GPIO_MODE_OUTPUT);
+        gpio_set_level(outs[i], outs[i + 1]);
+    }
+#endif
+#ifdef SIGIL_VEXT_PIN
+    // Heltec Vext: peripheral power (OLED and the radio's front end), active LOW.
+    gpio_set_direction(SIGIL_VEXT_PIN, GPIO_MODE_OUTPUT);
+    gpio_set_level(SIGIL_VEXT_PIN, 0);
+#endif
+#ifdef SIGIL_PWR_PIN
+    // T-Deck: one pin powers the keyboard, radio, GPS and touch.
     gpio_set_direction(SIGIL_PWR_PIN, GPIO_MODE_OUTPUT);
     gpio_set_level(SIGIL_PWR_PIN, 1);
+#endif
+    // The T-Deck keyboard's own chip needs a moment to boot before it answers on I2C; the
+    // Heltec's OLED and front end want their supply settled.
     vTaskDelay(pdMS_TO_TICKS(100));
 }
 #else
@@ -56,7 +74,9 @@ bool board_spi_init(void) {
 }
 #endif
 
-#if SIGIL_SPI_SCLK < 0 || SIGIL_TFT_CS < 0
+#ifdef SIGIL_OLED_SSD1306
+// display_start / display_set_key_fn come from display_oled.c (I2C OLED, no SPI panel).
+#elif SIGIL_SPI_SCLK < 0 || SIGIL_TFT_CS < 0
 bool display_start(display_stats_fn fn, display_button_fn b, display_touch_fn t) { (void)fn; (void)b; (void)t; return false; }
 void display_set_key_fn(display_key_fn fn) { (void)fn; }
 #else
@@ -144,54 +164,8 @@ static display_key_fn s_key_fn;
 void display_set_key_fn(display_key_fn fn) { s_key_fn = fn; }
 
 #ifdef SIGIL_BTN_ONE
-// One button. A tap, a double tap, a hold and a long hold become BTN_NEXT, BTN_BACK,
-// BTN_SELECT and BTN_SCREEN; the main firmware turns those into moves on the current screen.
-// A tap is only reported once the double-tap window has passed without a second tap.
-// The hold fires on release, the long hold while still held, so the screen changes
-// without waiting for release.
-#define DOUBLE_TAP_MS 300
-#define HOLD_MS       600
-#define LONG_HOLD_MS  1500
-static void buttons_init(void) {
-    gpio_set_direction(SIGIL_BTN_ONE, GPIO_MODE_INPUT);
-    gpio_set_pull_mode(SIGIL_BTN_ONE, GPIO_PULLUP_ONLY);
-}
 static void btn_send(int ev) { if (s_btn_fn) s_btn_fn(ev); }
-static bool buttons_poll(void) {
-    static uint8_t debounce;
-    static TickType_t t0, tap_at;
-    static bool down, fired, tap_pending;
-    bool now = gpio_get_level(SIGIL_BTN_ONE) == 0;
-    TickType_t t = xTaskGetTickCount();
-    if (now) {
-        if (!down) {                                     // two polls in a row = a real press
-            if (++debounce < 2) return false;
-            down = true; fired = false; t0 = t;
-            return false;
-        }
-        if (!fired && (t - t0) * portTICK_PERIOD_MS >= LONG_HOLD_MS) {
-            fired = true; tap_pending = false;
-            btn_send(BTN_SCREEN);
-            return true;
-        }
-        return false;
-    }
-    debounce = 0;
-    if (down) {
-        down = false;
-        if (fired) return false;                         // the long hold already acted
-        if ((t - t0) * portTICK_PERIOD_MS >= HOLD_MS) { tap_pending = false; btn_send(BTN_SELECT); return true; }
-        if (tap_pending) { tap_pending = false; btn_send(BTN_BACK); return true; }   // second tap
-        tap_pending = true; tap_at = t;                  // wait to see if a second tap follows
-        return false;
-    }
-    if (tap_pending && (t - tap_at) * portTICK_PERIOD_MS >= DOUBLE_TAP_MS) {
-        tap_pending = false;
-        btn_send(BTN_NEXT);
-        return true;
-    }
-    return false;
-}
+#include "btn_one.h"
 #elif defined(SIGIL_TRACKBALL)
 // Trackball (LilyGo T-Deck): each direction pin is a hall sensor that toggles as the ball
 // rolls, and the centre pin is the ball's push switch. A quick roll toggles faster than the
@@ -376,7 +350,10 @@ static i2c_master_dev_handle_t s_exio;
 static uint8_t s_exio_out;
 static bool exio_write(uint8_t reg, uint8_t v) {
     uint8_t b[2] = { reg, v };
-    return s_exio && i2c_master_transmit(s_exio, b, 2, 100) == ESP_OK;
+    if (!s_exio || !board_i2c_lock(1000)) return false;
+    bool ok = i2c_master_transmit(s_exio, b, 2, 100) == ESP_OK;
+    board_i2c_unlock();
+    return ok;
 }
 // Powers the panel and touch controller and pulses both resets (Waveshare's own order).
 static void exio_init(void) {
@@ -723,7 +700,10 @@ static bool touch_poll(void) {
         if (!s_ft) return false;
     }
     uint8_t reg = 0x02, b[5];
-    if (i2c_master_transmit_receive(s_ft, &reg, 1, b, sizeof b, 50) != ESP_OK) return false;
+    if (!board_i2c_lock(30)) return false;                   // the GPS has the bus: the next poll is 25 ms away
+    bool ok = i2c_master_transmit_receive(s_ft, &reg, 1, b, sizeof b, 50) == ESP_OK;
+    board_i2c_unlock();
+    if (!ok) return false;
     int n = b[0] & 0x0F;
     if (n == 0 || n > 2) { down = 0; return false; }
     int rx = ((b[1] & 0x0F) << 8) | b[2], ry = ((b[3] & 0x0F) << 8) | b[4];

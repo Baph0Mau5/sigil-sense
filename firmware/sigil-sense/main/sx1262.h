@@ -23,6 +23,16 @@ int sx_wait_rx(uint8_t *buf, size_t cap, int *rssi, float *snr, TickType_t ticks
 // Sends one packet and waits for it to finish (up to timeout_ms); leaves the radio in standby.
 bool sx_tx(const uint8_t *buf, size_t n, int power_dbm, unsigned timeout_ms);
 int sx_rssi_inst(void);                    // dBm, while receiving
+// Channel activity detection (1 = LoRa preamble seen: now receiving for up to rx_timeout_ms;
+// 0 = none, radio in standby; -1 = the chip did not finish).
+int sx_cad(unsigned rx_timeout_ms);
+void sx_cad_mode(bool chip_rx);   // true: the chip's CAD_RX exit mode (did not work here), false (default): CAD, then a timed receive
+// The last sx_wait_rx saw a preamble or header without a finished packet: one is arriving.
+bool sx_arriving(void);
+uint16_t sx_last_irq(void);
+// RF front end (Heltec V4): its name, and the KCT8103L receive LNA (on: 1/0 sets, -1 reads).
+const char *sx_fem_name(void);
+bool sx_fem_lna(int on);
 const char *sx_chip_name(void);            // version string read at init
 // LoRa preambles and valid headers seen since start (activity even when nothing decodes).
 void sx_counts(unsigned *preambles, unsigned *headers);

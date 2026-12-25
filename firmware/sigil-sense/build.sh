@@ -21,7 +21,8 @@ for v in SIGIL_SPI_SCLK SIGIL_SPI_MOSI SIGIL_SPI_MISO SIGIL_TFT_DRIVER SIGIL_TFT
          SIGIL_LORA_CS SIGIL_LORA_BUSY SIGIL_LORA_RST SIGIL_LORA_DIO1 \
          SIGIL_PCA9555_ADDR SIGIL_PCA_HIGH SIGIL_PCA_LOW SIGIL_SD_MMC_CLK SIGIL_SD_MMC_CMD SIGIL_SD_MMC_D0 \
          SIGIL_LP5814_ADDR SIGIL_TOUCH_SWAP SIGIL_TOUCH_INVX SIGIL_TOUCH_INVY SIGIL_PCA_LCD_RST SIGIL_PCA_TP_RST \
-         SIGIL_LORA_SCLK SIGIL_LORA_MOSI SIGIL_LORA_MISO SIGIL_LORA_TCXO_MV SIGIL_BATT_ADS1115; do
+         SIGIL_LORA_SCLK SIGIL_LORA_MOSI SIGIL_LORA_MISO SIGIL_LORA_TCXO_MV SIGIL_BATT_ADS1115 SIGIL_VEXT_PIN SIGIL_LORA_FEM_HELTECV4 \
+         SIGIL_BOOT_OUTS SIGIL_BATT_CTL_PIN SIGIL_BATT_ATTEN_DB SIGIL_BATT_ADC_DIV_MILLI SIGIL_OLED_SSD1306 SIGIL_LORA_ONLY SIGIL_GPS_LC76G; do
   extra+=(-D "$v=")
 done
 if [ "$spi" != "-" ]; then
@@ -63,6 +64,9 @@ if [ "$tft" != "-" ]; then
     # Drawn as 160x120 at 2x like the T-Deck.
     nv3031b) extra+=(-D SIGIL_TFT_DRIVER=3031 -D SIGIL_TFT_SCALE=2 -D SIGIL_UI_W=160 -D SIGIL_UI_H=120
                      -D SIGIL_TFT_MADCTL=0xA0 -D SIGIL_TFT_INVERT=0) ;;
+    # 0.96" SSD1306 128x64 monochrome OLED on the board's I2C bus (Heltec V4): its own pages
+    # (display_oled.c), not the colour UI. The cs field is its I2C address, rst its reset pin.
+    ssd1306) extra+=(-D SIGIL_OLED_SSD1306=1 -D SIGIL_UI_W=128 -D SIGIL_UI_H=64) ;;
     *) echo "boards.conf: unknown display driver '$drv' for $board"; exit 1 ;;
   esac
   extra+=(-D SIGIL_TFT_CS="$p1" -D SIGIL_TFT_DC="$p2" -D SIGIL_TFT_RST="$p3" -D SIGIL_TFT_BL="$p4" -D SIGIL_TFT_BL_ON="$p5")
@@ -77,6 +81,7 @@ elif [ "$btn" != "-" ]; then
   [ "$p1" = "-1" ] && [ "$p4" = "-1" ] && extra+=(-D SIGIL_BTN_THREE=1)
 fi
 [ "$touch" = "-" ] || extra+=(-D SIGIL_TOUCH_CS="$touch")
+boot_outs=""
 if [ "$periph" != "-" ] && [ -n "$periph" ]; then
   IFS=',' read -ra parts <<< "$periph"
   for p in "${parts[@]}"; do
@@ -84,6 +89,7 @@ if [ "$periph" != "-" ] && [ -n "$periph" ]; then
       led=*)            extra+=(-D SIGIL_LED_PIN="${p#led=}") ;;
       i2c=*:*)          v=${p#i2c=}; extra+=(-D SIGIL_I2C_SDA="${v%%:*}" -D SIGIL_I2C_SCL="${v##*:}") ;;
       gauge=max17048)   extra+=(-D SIGIL_GAUGE_MAX17048=1) ;;
+      gps=lc76g)        extra+=(-D SIGIL_GPS_LC76G=1) ;;
       gauge=axp2101)    extra+=(-D SIGIL_GAUGE_AXP2101=1) ;;
       qspi=*:*)         v=${p#qspi=}; extra+=(-D SIGIL_SPI_D2="${v%%:*}" -D SIGIL_SPI_D3="${v##*:}") ;;
       touch=cst9217:*:*) IFS=':' read -r _ ti tr <<< "$p"; extra+=(-D SIGIL_TOUCH_CST9217=1 -D SIGIL_TOUCH_INT="$ti" -D SIGIL_TOUCH_RST="$tr") ;;
@@ -97,13 +103,22 @@ if [ "$periph" != "-" ] && [ -n "$periph" ]; then
       leds=*)           extra+=(-D SIGIL_LED_COUNT="${p#leds=}") ;;
       autostart=core)   extra+=(-D SIGIL_AUTOSTART_CORE=1) ;;
       bootstop)         extra+=(-D SIGIL_BOOT_STOPPED=1) ;;
-      battadc=*:*)      v=${p#battadc=}; extra+=(-D SIGIL_BATT_ADC_PIN="${v%%:*}" -D SIGIL_BATT_ADC_DIV="${v##*:}") ;;
+      loraonly)         extra+=(-D SIGIL_LORA_ONLY=1) ;;
+      battadc=*:*)      v=${p#battadc=}; d=${v##*:}       # the divider may have decimals (Heltec V4: 5.12)
+                        extra+=(-D SIGIL_BATT_ADC_PIN="${v%%:*}" -D SIGIL_BATT_ADC_DIV="$(printf '%.0f' "$d")"
+                                -D SIGIL_BATT_ADC_DIV_MILLI="$(awk -v d="$d" 'BEGIN { printf "%d", d * 1000 + 0.5 }')") ;;
+      battctl=*)        extra+=(-D SIGIL_BATT_CTL_PIN="${p#battctl=}") ;;
+      battatten=0|battatten=2.5|battatten=6|battatten=12)
+                        a=${p#battatten=}; extra+=(-D SIGIL_BATT_ATTEN_DB="${a/./}") ;;   # 0 / 25 / 6 / 12
+      out=*:[01])       v=${p#out=}; boot_outs+="${boot_outs:+,}${v%%:*},${v##*:}" ;;
       kbd=*)            extra+=(-D SIGIL_KBD_ADDR="${p#kbd=}") ;;
       pca9555=*)        extra+=(-D SIGIL_PCA9555_ADDR="${p#pca9555=}") ;;
       pcahi=*|pcalo=*)  m=0; IFS=':' read -ra pins <<< "${p#*=}"; for n in "${pins[@]}"; do m=$((m | (1 << n))); done
                         if [ "${p%%=*}" = pcahi ]; then extra+=(-D SIGIL_PCA_HIGH="$(printf '0x%04x' $m)"); else extra+=(-D SIGIL_PCA_LOW="$(printf '0x%04x' $m)"); fi ;;
       lorabus=*:*:*)    IFS=':' read -r p1 p2 p3 <<< "${p#lorabus=}"; extra+=(-D SIGIL_LORA_SCLK="$p1" -D SIGIL_LORA_MOSI="$p2" -D SIGIL_LORA_MISO="$p3") ;;
       loratcxo=*)       extra+=(-D SIGIL_LORA_TCXO_MV="${p#loratcxo=}") ;;
+      vext=*)           extra+=(-D SIGIL_VEXT_PIN="${p#vext=}") ;;
+      lorafem=heltecv4) extra+=(-D SIGIL_LORA_FEM_HELTECV4=1) ;;
       battads=*:*)      v=${p#battads=}; extra+=(-D SIGIL_BATT_ADS1115="${v%%:*}" -D SIGIL_BATT_ADC_DIV="${v##*:}") ;;
       lp5814=*)         extra+=(-D SIGIL_LP5814_ADDR="${p#lp5814=}") ;;
       touchxy=*:*:*)    IFS=':' read -r p1 p2 p3 <<< "${p#touchxy=}"; extra+=(-D SIGIL_TOUCH_SWAP="$p1" -D SIGIL_TOUCH_INVX="$p2" -D SIGIL_TOUCH_INVY="$p3") ;;
@@ -115,6 +130,7 @@ if [ "$periph" != "-" ] && [ -n "$periph" ]; then
     esac
   done
 fi
+[ -n "$boot_outs" ] && extra+=(-D SIGIL_BOOT_OUTS="$boot_outs")
 case "$band" in
   2g4|"") extra+=(-D SIGIL_DEFAULT_BAND=0) ;;
   5g)     extra+=(-D SIGIL_DEFAULT_BAND=1) ;;

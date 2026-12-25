@@ -5,6 +5,7 @@
 #include "driver/gpio.h"
 #include "driver/spi_master.h"
 #include "esp_log.h"
+#include "esp_rom_sys.h"
 #include "lora_proto.h"
 
 static const char *TAG = "sx1262";
@@ -27,7 +28,11 @@ enum {
     CMD_WRITE_BUF = 0x0E, CMD_READ_BUF = 0x1E, CMD_GET_IRQ = 0x12, CMD_GET_RX_BUF = 0x13,
     CMD_GET_PKT_STATUS = 0x14, CMD_GET_RSSI = 0x15, CMD_GET_ERR = 0x17,
 };
-enum { IRQ_TX_DONE = 0x001, IRQ_RX_DONE = 0x002, IRQ_PREAMBLE = 0x004, IRQ_HEADER_OK = 0x010, IRQ_HEADER_ERR = 0x020, IRQ_CRC_ERR = 0x040, IRQ_TIMEOUT = 0x200 };
+enum { IRQ_TX_DONE = 0x001, IRQ_RX_DONE = 0x002, IRQ_PREAMBLE = 0x004, IRQ_HEADER_OK = 0x010, IRQ_HEADER_ERR = 0x020, IRQ_CRC_ERR = 0x040,
+       IRQ_CAD_DONE = 0x080, IRQ_CAD_DET = 0x100, IRQ_TIMEOUT = 0x200 };
+#define CMD_SET_CAD_PARAMS 0x88
+#define CMD_SET_CAD        0xC5
+static uint16_t s_last_irq; // flags seen by the last sx_wait_rx (preamble / header: a packet is arriving)
 #define REG_SYNC     0x0740
 #define REG_IQ       0x0736
 #define REG_TX_MOD   0x0889
@@ -93,8 +98,48 @@ static void irq_clear(void) { CMD(CMD_CLEAR_IRQ, 0xFF, 0xFF); }
 
 void sx_standby(void) { CMD(CMD_SET_STANDBY, 0x00); }        // RC oscillator
 
+// ---- RF front end (Heltec WiFi LoRa 32 V4: GC1109 or KCT8103L between the SX1262 and the antenna) ----
+// Same detection and switching as Meshtastic's LoRaFEMInterface (heltec_v4): VFEM power on GPIO 7,
+// GPIO 2 read as an input tells the chips apart (HIGH = KCT8103L, LOW = GC1109), then drives their
+// enable; GC1109 CPS (GPIO 46) high = PA on for transmit; KCT8103L CTX (GPIO 5) low = receive LNA,
+// high = transmit. The PA adds ~11 dB at the SX1262 levels we use, so the chip is set that much lower.
+#ifdef SIGIL_LORA_FEM_HELTECV4
+#define FEM_POWER 7
+#define FEM_CSD   2
+#define FEM_CPS   46
+#define FEM_CTX   5
+#define FEM_GAIN_DB 11
+static enum { FEM_NONE, FEM_GC1109, FEM_KCT8103L } s_fem;
+static void fem_init(void) {
+    gpio_set_direction(FEM_POWER, GPIO_MODE_OUTPUT); gpio_set_level(FEM_POWER, 1);
+    vTaskDelay(pdMS_TO_TICKS(2));
+    gpio_reset_pin(FEM_CSD); gpio_set_direction(FEM_CSD, GPIO_MODE_INPUT);
+    vTaskDelay(pdMS_TO_TICKS(2));
+    s_fem = gpio_get_level(FEM_CSD) ? FEM_KCT8103L : FEM_GC1109;
+    gpio_set_direction(FEM_CSD, GPIO_MODE_OUTPUT); gpio_set_level(FEM_CSD, 1);
+    if (s_fem == FEM_KCT8103L) { gpio_set_direction(FEM_CTX, GPIO_MODE_OUTPUT); gpio_set_level(FEM_CTX, 0); }
+    else { gpio_set_direction(FEM_CPS, GPIO_MODE_OUTPUT); gpio_set_level(FEM_CPS, 0); }
+    ESP_LOGI(TAG, "front end: %s", s_fem == FEM_KCT8103L ? "KCT8103L" : "GC1109");
+}
+static bool s_lna = true;   // KCT8103L receive LNA (off = bypass)
+static void fem_tx(bool on) {
+    if (s_fem == FEM_KCT8103L) gpio_set_level(FEM_CTX, on || !s_lna ? 1 : 0);   // receive: LNA in unless bypassed
+    else if (s_fem == FEM_GC1109) gpio_set_level(FEM_CPS, on ? 1 : 0);
+}
+const char *sx_fem_name(void) { return s_fem == FEM_KCT8103L ? "KCT8103L" : s_fem == FEM_GC1109 ? "GC1109" : "none"; }
+bool sx_fem_lna(int on) { if (on >= 0) { s_lna = on; fem_tx(false); } return s_fem == FEM_KCT8103L ? s_lna : true; }
+#else
+#define FEM_GAIN_DB 0
+static void fem_init(void) {}
+static void fem_tx(bool on) { (void)on; }
+const char *sx_fem_name(void) { return "none"; }
+bool sx_fem_lna(int on) { (void)on; return true; }
+#endif
+
 bool sx_init(const sx_pins_t *pins) {
     s_p = *pins;
+    // Vext (Heltec) is switched on in board_power_on, before this runs.
+    fem_init();
     gpio_config_t in = { .pin_bit_mask = 1ULL << s_p.busy, .mode = GPIO_MODE_INPUT };
     gpio_config(&in);
     gpio_set_direction(s_p.rst, GPIO_MODE_OUTPUT);
@@ -131,8 +176,8 @@ bool sx_init(const sx_pins_t *pins) {
     uint8_t gain = 0x96; reg_write(REG_RX_GAIN, &gain, 1);    // boosted receive gain
     // DIO1 wakes us for finished packets; preamble and header flags are only counted, as a
     // sign of LoRa activity on the preset even when nothing decodes.
-    uint16_t mask = IRQ_TX_DONE | IRQ_RX_DONE | IRQ_HEADER_ERR | IRQ_CRC_ERR | IRQ_TIMEOUT;
-    uint16_t all = mask | IRQ_PREAMBLE | IRQ_HEADER_OK;
+    uint16_t mask = IRQ_TX_DONE | IRQ_RX_DONE | IRQ_HEADER_ERR | IRQ_CRC_ERR | IRQ_TIMEOUT | IRQ_CAD_DONE;
+    uint16_t all = mask | IRQ_PREAMBLE | IRQ_HEADER_OK | IRQ_CAD_DET;   // the chip only latches enabled flags
     CMD(CMD_SET_DIO_IRQ, all >> 8, all & 0xff, mask >> 8, mask & 0xff, 0, 0, 0, 0);
     irq_clear();
     s_irq = xSemaphoreCreateBinary();
@@ -177,6 +222,7 @@ bool sx_config(double freq, float bw, uint8_t sf, uint8_t cr, uint8_t sync, uint
 }
 
 void sx_rx(void) {
+    fem_tx(false);
     irq_clear();
     xSemaphoreTake(s_irq, 0);
     CMD(CMD_SET_RX, 0xFF, 0xFF, 0xFF);                        // continuous
@@ -186,6 +232,7 @@ int sx_wait_rx(uint8_t *buf, size_t cap, int *rssi, float *snr, TickType_t ticks
     // The DIO1 edge wakes us; also look at the IRQ register in case an edge was missed.
     bool woke = xSemaphoreTake(s_irq, ticks) == pdTRUE || gpio_get_level(s_p.dio1);
     uint16_t irq = irq_get();
+    s_last_irq = irq;
     if (irq & IRQ_PREAMBLE) s_preambles++;
     if (irq & IRQ_HEADER_OK) s_headers++;
     if (!woke) {                                          // only the counting flags: clear those
@@ -213,8 +260,51 @@ int sx_wait_rx(uint8_t *buf, size_t cap, int *rssi, float *snr, TickType_t ticks
     return (int)n;
 }
 
+uint16_t sx_last_irq(void) { return s_last_irq; }
+bool sx_arriving(void) { return (s_last_irq & (IRQ_PREAMBLE | IRQ_HEADER_OK)) && !(s_last_irq & IRQ_RX_DONE); }
+
+// Channel activity detection on the current settings. Detected: receive for up to rx_timeout_ms,
+// started here right after the check, so sx_wait_rx then gets the packet. Not detected: standby.
+// Tried on the Heltec V4 (2026-11-29, `lora cadpoll SOCAL`): the chip's own CAD_RX exit mode
+// detected (43 hits in 150 s) but then never received or timed out, so it is off by default.
+// CAD then a timed receive works, but costs ~1-2 ms: fine for Meshtastic LongFast (~131 ms
+// preamble), too slow for MeshCore SF7 (~16 ms preamble), which dual mode never checks this way. Parameters as Semtech's AN1200.48 tables and RadioLib: 2 symbols at SF10+, 4 below;
+// detection peak SF+16 at SF10+ (fewer false hits), SF+13 below; minimum 10.
+static bool s_cad_rx = false; // CAD exit mode: the chip goes into receive itself (CAD_RX) / we start it (default)
+void sx_cad_mode(bool chip_rx) { s_cad_rx = chip_rx; }
+int sx_cad(unsigned rx_timeout_ms) {
+    // Settle first. Straight after a hop (sx_config) the check false-triggered ~40% of the time on
+    // LongFast (Heltec V4, 2026-11-29) against 0.5% when parked: lock the synthesizer on the new
+    // frequency (FS mode) and give it time before correlating.
+    cmd(0xC1 /* SetFs */, NULL, 0);
+    esp_rom_delay_us(1500);
+    uint8_t sym = s_sf >= 10 ? 0x01 : 0x02;
+    uint8_t peak = (uint8_t)(s_sf >= 10 ? s_sf + 16 : s_sf + 13);
+    uint32_t to = rx_timeout_ms * 64u;                       // 15.625 us steps
+    CMD(CMD_SET_CAD_PARAMS, sym, peak, 10, s_cad_rx ? 0x01 : 0x00, (uint8_t)(to >> 16), (uint8_t)(to >> 8), (uint8_t)to);
+    fem_tx(false);
+    irq_clear();
+    xSemaphoreTake(s_irq, 0);
+    cmd(CMD_SET_CAD, NULL, 0);
+    uint16_t irq = 0;
+    TickType_t end = xTaskGetTickCount() + pdMS_TO_TICKS(80);
+    while (!(irq & IRQ_CAD_DONE) && (int32_t)(end - xTaskGetTickCount()) > 0) {
+        xSemaphoreTake(s_irq, pdMS_TO_TICKS(5));
+        irq = irq_get();
+    }
+    CMD(CMD_CLEAR_IRQ, (uint8_t)((IRQ_CAD_DONE | IRQ_CAD_DET) >> 8), (uint8_t)(IRQ_CAD_DONE | IRQ_CAD_DET));
+    if (!(irq & IRQ_CAD_DONE)) { sx_standby(); return -1; }
+    if (!(irq & IRQ_CAD_DET)) return 0;
+    if (s_cad_rx) return 1;                                   // the chip is already receiving
+    irq_clear();
+    xSemaphoreTake(s_irq, 0);
+    CMD(CMD_SET_RX, (uint8_t)(to >> 16), (uint8_t)(to >> 8), (uint8_t)to);   // timed: stops at the header, or gives up
+    return 1;
+}
+
 bool sx_tx(const uint8_t *buf, size_t n, int power, unsigned timeout_ms) {
     if (n > 255) return false;
+    power -= FEM_GAIN_DB;                                     // `power` is what leaves the antenna port
     if (power > 22) power = 22;
     if (power < -9) power = -9;
     sx_standby();
@@ -226,6 +316,7 @@ bool sx_tx(const uint8_t *buf, size_t n, int power, unsigned timeout_ms) {
     xfer(b, NULL, n + 2);
     irq_clear();
     xSemaphoreTake(s_irq, 0);
+    fem_tx(true);
     CMD(CMD_SET_TX, 0x00, 0x00, 0x00);                        // no timeout: one packet
     bool done = false;
     TickType_t end = xTaskGetTickCount() + pdMS_TO_TICKS(timeout_ms);
@@ -233,6 +324,7 @@ bool sx_tx(const uint8_t *buf, size_t n, int power, unsigned timeout_ms) {
         xSemaphoreTake(s_irq, pdMS_TO_TICKS(50));
         if (irq_get() & IRQ_TX_DONE) done = true;
     }
+    fem_tx(false);
     irq_clear();
     pkt_params(0xFF);
     sx_standby();

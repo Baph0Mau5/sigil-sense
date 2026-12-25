@@ -2,12 +2,14 @@
 
 #if defined(SIGIL_I2C_SDA) && defined(SIGIL_I2C_SCL)
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "esp_log.h"
 
 static const char *TAG = "i2c";
 static i2c_master_bus_handle_t s_bus;
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 static bool s_tried;
+static SemaphoreHandle_t s_hold;                   // board_i2c_lock
 
 i2c_master_bus_handle_t board_i2c_bus(void) {
     portENTER_CRITICAL(&s_lock);
@@ -15,6 +17,7 @@ i2c_master_bus_handle_t board_i2c_bus(void) {
     s_tried = true;
     portEXIT_CRITICAL(&s_lock);
     if (first) {
+        s_hold = xSemaphoreCreateMutex();
         i2c_master_bus_config_t bc = { .i2c_port = -1, .sda_io_num = SIGIL_I2C_SDA, .scl_io_num = SIGIL_I2C_SCL,
                                        .clk_source = I2C_CLK_SRC_DEFAULT, .glitch_ignore_cnt = 7,
                                        .flags.enable_internal_pullup = true };
@@ -33,4 +36,7 @@ i2c_master_dev_handle_t board_i2c_device(uint8_t addr, uint32_t hz) {
     i2c_master_dev_handle_t dev;
     return i2c_master_bus_add_device(bus, &dc, &dev) == ESP_OK ? dev : NULL;
 }
+
+bool board_i2c_lock(uint32_t ms) { return s_hold && xSemaphoreTake(s_hold, pdMS_TO_TICKS(ms)) == pdTRUE; }
+void board_i2c_unlock(void) { xSemaphoreGive(s_hold); }
 #endif

@@ -1,0 +1,6 @@
+# Heltec WiFi LoRa 32 V4: ESP32-S3R2, 2 MB QUAD PSRAM in the package (the S3 defaults expect the
+# T-Deck's octal PSRAM, which fails at boot here: "PSRAM chip is not connected, or wrong mode").
+CONFIG_SPIRAM_MODE_OCT=n
+CONFIG_SPIRAM_MODE_QUAD=y
+# 16 MB flash
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y

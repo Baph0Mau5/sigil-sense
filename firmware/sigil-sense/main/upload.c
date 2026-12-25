@@ -24,6 +24,7 @@ void upload_log_open(int no) { (void)no; }
 void upload_log_detail(upload_log_detail_t *out) { memset(out, 0, sizeof *out); out->rows = -1; }
 void upload_emit_logs(void) {}
 void upload_emit_log(int no) { (void)no; }
+void upload_emit_log_get(int no, long off) { (void)no; (void)off; }
 int upload_log_delete(int no) { (void)no; return UPDEL_NOCARD; }
 void upload_emit_log_delete(int no) { (void)no; }
 #else
@@ -612,6 +613,70 @@ void upload_emit_log(int no) {
         n += snprintf(line + n, sizeof line - n, "}");
     }
     n += snprintf(line + n, sizeof line - n, "}\n");
+    if (H.emit) H.emit(line, n);
+}
+
+// `logget <no> [offset]`: send one log file's bytes to the host, a window at a time, so Rune can
+// copy a drive's files off the card over Bluetooth at the end of a run. Each call sends up to
+// LOGGET_WINDOW bytes from `offset` as {"t":"logchunk","file":N,"o":from,"e":to,"d":text} lines
+// (whole rows, so no UTF-8 character is split), then {"t":"logpart","file":N,"next":at,"size":S}.
+// The host asks again from `next` until next == size; a chunk the link dropped shows as a gap
+// and is asked for again from there. Asked from offset 0 while the board is still writing that
+// file, it closes the file first so the copy is complete (the next row starts a new file).
+#define LOGGET_WINDOW  (24 * 1024)
+#define LOGGET_CHUNK   440
+#define LOGGET_GAP_MS  50                               // lets the serial port and the BLE queue drain
+void upload_emit_log_get(int no, long off) {
+    static char raw[LOGGET_CHUNK + 1];
+    static char q[LOGGET_CHUNK * 2 + 8];
+    static char line[LOGGET_CHUNK * 2 + 120];
+    char p[72];
+    int n;
+    if (!storage_present()) {
+        n = snprintf(line, sizeof line, SIGIL_PREFIX "{\"t\":\"logpart\",\"file\":%d,\"err\":\"no card\"}\n", no);
+        if (H.emit) H.emit(line, n);
+        return;
+    }
+    int state, cur; unsigned rows;
+    storage_status(&state, &cur, &rows);
+    if (off == 0 && state == STORAGE_LOGGING && cur == no) storage_close_wait();
+    log_path(p, sizeof p, no, "");
+    int fd = open(p, O_RDONLY);
+    struct stat st;
+    if (fd < 0 || fstat(fd, &st) != 0) {
+        if (fd >= 0) close(fd);
+        n = snprintf(line, sizeof line, SIGIL_PREFIX "{\"t\":\"logpart\",\"file\":%d,\"err\":\"no such file\"}\n", no);
+        if (H.emit) H.emit(line, n);
+        return;
+    }
+    long size = (long)st.st_size;
+    if (off < 0 || off > size) off = size;
+    if (off > 0) lseek(fd, off, SEEK_SET);
+    long end = off + LOGGET_WINDOW < size ? off + LOGGET_WINDOW : size;
+    while (off < end) {
+        int want = end - off < LOGGET_CHUNK ? (int)(end - off) : LOGGET_CHUNK;
+        int got = read(fd, raw, want);
+        if (got <= 0) break;
+        int keep = got;
+        if (off + got < size) {                         // end on a row boundary
+            while (keep > 0 && raw[keep - 1] != '\n') keep--;
+            if (keep == 0) keep = got;                  // a row longer than a chunk: send it as is
+        }
+        if (keep < got) lseek(fd, off + keep, SEEK_SET);
+        raw[keep] = 0;
+        if (memchr(raw, 0, keep)) {                     // a zero byte (unflushed tail): stop at it
+            keep = (int)strlen(raw);
+            if (keep == 0) { end = off; break; }
+        }
+        if (sigil_json_quote(q, sizeof q, raw) < 0) break;
+        n = snprintf(line, sizeof line, SIGIL_PREFIX "{\"t\":\"logchunk\",\"file\":%d,\"o\":%ld,\"e\":%ld,\"d\":%s}\n",
+                     no, off, off + keep, q);
+        if (H.emit && n > 0 && n < (int)sizeof line) H.emit(line, n);
+        off += keep;
+        vTaskDelay(pdMS_TO_TICKS(LOGGET_GAP_MS));
+    }
+    close(fd);
+    n = snprintf(line, sizeof line, SIGIL_PREFIX "{\"t\":\"logpart\",\"file\":%d,\"next\":%ld,\"size\":%ld}\n", no, off, size);
     if (H.emit) H.emit(line, n);
 }
 
