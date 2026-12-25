@@ -19,7 +19,9 @@ from datetime import datetime, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FW = os.path.join(HERE, "..", "firmware", "sigil-sense")
-NAMES = {"bootloader": "bootloader.bin", "partition": "partition-table.bin"}
+# ota_data_initial.bin (blank OTA data) makes a board that last updated over the air boot the app
+# written here (ota_0) instead of its old ota_1 slot.
+NAMES = {"bootloader": "bootloader.bin", "partition": "partition-table.bin", "otadata": "ota_data_initial.bin"}
 # What testers see in the flasher. A board missing here falls back to its boards.conf notes.
 DISPLAY = {
     "awok-dual-c5-touch": "AWOK Dual C5 Touch: white port (screen chip)",
@@ -93,7 +95,7 @@ def main():
         pairs = [w for w in words if not w.startswith("--")][3:]        # skip the three option values
         for addr, rel in zip(pairs[0::2], pairs[1::2]):
             src = os.path.join(bd, rel)
-            kind = "bootloader" if "bootloader" in rel else "partition" if "partition" in rel else "app"
+            kind = "bootloader" if "bootloader" in rel else "partition" if "partition" in rel else "otadata" if "ota_data" in rel else "app"
             name = NAMES.get(kind, "app.bin")
             data = open(src, "rb").read()
             open(os.path.join(a.out, b["id"], name), "wb").write(data)

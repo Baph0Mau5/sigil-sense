@@ -22,7 +22,7 @@ for b in $(grep -vE '^\s*#|^\s*$' boards.conf | cut -d'|' -f1); do
   ./build.sh "$b"
   # Keep only what the flasher needs (a full build folder is ~1 GB).
   d=build/$b
-  find "$d" -mindepth 1 -maxdepth 1 ! -name flash_args ! -name bootloader ! -name partition_table ! -name sigil-sense.bin -exec rm -rf {} +
+  find "$d" -mindepth 1 -maxdepth 1 ! -name flash_args ! -name bootloader ! -name partition_table ! -name sigil-sense.bin ! -name ota_data_initial.bin -exec rm -rf {} +
   find "$d/bootloader" -mindepth 1 ! -name bootloader.bin -exec rm -rf {} + 2>/dev/null || true
   find "$d/partition_table" -mindepth 1 ! -name partition-table.bin -exec rm -rf {} + 2>/dev/null || true
   df -h . | tail -1
